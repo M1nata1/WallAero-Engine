@@ -229,6 +229,12 @@ final class WallpaperView: NSView {
     private let followers = NSHashTable<WallpaperView>.weakObjects()
     /// The leader's scene, as this view shows it.
     private var mirrorView: NSView?
+    var mirrorVisible = true {
+        didSet {
+            guard mirrorVisible != oldValue, let mirror = mirrorView?.layer else { return }
+            leader?.nativeView?.scenePlayer?.setMirrorVisible(mirror, mirrorVisible)
+        }
+    }
 
     /// Shows what `leader` shows, as it is laid out here: its video from its own player, its
     /// scene as it draws it. Playing, pausing and sound are the leader's.
@@ -251,6 +257,7 @@ final class WallpaperView: NSView {
             view.layer = mirror
             addSubview(view)
             mirrorView = view
+            scene.scenePlayer?.setMirrorVisible(mirror, mirrorVisible)
             resizeMirror()
         } else if let player = leader.player {
             playerLayer.player = player

@@ -130,29 +130,27 @@ enum MetalSceneScripts {
         };
         gl.useProgram = function (program) { put(13, id(program)); };
 
-        function uniform(location, values, integer) {
-          if (!location) return;
-          put(integer ? 16 : 14, location.index, values.length);
-          for (var i = 0; i < values.length; i++) put(values[i]);
-        }
-        gl.uniform1f = function (l, x) { uniform(l, [x], false); };
-        gl.uniform2f = function (l, x, y) { uniform(l, [x, y], false); };
-        gl.uniform3f = function (l, x, y, z) { uniform(l, [x, y, z], false); };
-        gl.uniform4f = function (l, x, y, z, w) { uniform(l, [x, y, z, w], false); };
-        gl.uniform1i = function (l, x) { uniform(l, [x], true); };
-        gl.uniform2i = function (l, x, y) { uniform(l, [x, y], true); };
+        gl.uniform1f = function (l, x) { if (l) put(14, l.index, 1, x); };
+        gl.uniform2f = function (l, x, y) { if (l) put(14, l.index, 2, x, y); };
+        gl.uniform3f = function (l, x, y, z) { if (l) put(14, l.index, 3, x, y, z); };
+        gl.uniform4f = function (l, x, y, z, w) { if (l) put(14, l.index, 4, x, y, z, w); };
+        gl.uniform1i = function (l, x) { if (l) put(16, l.index, 1, x); };
+        gl.uniform2i = function (l, x, y) { if (l) put(16, l.index, 2, x, y); };
         function vector(l, values, integer) {
           if (!l || !values) return;
-          if (values.length <= 4) { uniform(l, Array.prototype.slice.call(values), integer); return; }
-          if (integer) { uniform(l, Array.prototype.slice.call(values), true); return; }
+          // Common vectors and matrices fit in the command stream. Only large arrays
+          // need a separate payload copied across the JavaScriptCore bridge.
+          if (integer || values.length <= 16) {
+            put(integer ? 16 : 14, l.index, values.length);
+            room(values.length);
+            for (var i = 0; i < values.length; i++) stream[length++] = +values[i] || 0;
+            return;
+          }
           put(15, l.index, payload(values instanceof Float32Array ? values : new Float32Array(values)));
         }
         gl.uniform1fv = gl.uniform2fv = gl.uniform3fv = gl.uniform4fv = function (l, values) { vector(l, values, false); };
         gl.uniform1iv = function (l, values) { vector(l, values, true); };
-        function matrix(l, transpose, values) {
-          if (!l || !values) return;
-          put(15, l.index, payload(values instanceof Float32Array ? values : new Float32Array(values)));
-        }
+        function matrix(l, transpose, values) { vector(l, values, false); }
         gl.uniformMatrix2fv = gl.uniformMatrix3fv = gl.uniformMatrix4fv = matrix;
 
         gl.bindFramebuffer = function (target, fb) { put(1, target, id(fb)); };
@@ -189,7 +187,8 @@ enum MetalSceneScripts {
           } else {
             // A picture, a canvas or a video, as it is now.
             var handle = native.capture(a[5]);
-            if (handle > 0) put(29, a[0], a[1], a[2], a[3], a[4], handle);
+            if (!handle) return false;
+            put(29, a[0], a[1], a[2], a[3], a[4], handle);
           }
         };
         gl.pixelStorei = function (name, value) { put(30, name, typeof value === 'boolean' ? (value ? 1 : 0) : value); };

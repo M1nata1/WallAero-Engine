@@ -7,6 +7,34 @@ const { load, shaderFiles } = require('./player.js');
 
 const engine = load();
 
+test('video textures invalidate their users only when a decoded frame arrives', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(__dirname, '../../Sources/WallpaperCore/Player/textures.js'), 'utf8');
+  const makeTextures = vm.runInNewContext(source + '\nmakeTextures');
+  let uploaded = false, invalidations = 0, loops = 0;
+  const gl = {
+    createTexture() { return {}; }, bindTexture() {}, texParameteri() {}, pixelStorei() {},
+    texImage2D() { return uploaded; }
+  };
+  const ctx = { gl, stale() { invalidations++; } };
+  const { showFilms } = makeTextures(ctx);
+  const video = { currentTime: 0, readyState: 4, videoWidth: 64 };
+  const film = { video, seen: true, shown: 1, picture: { ready: false }, layer: {}, users: [{}], ended: [() => loops++] };
+  ctx.films.push(film);
+  assert.strictEqual(showFilms(), false);
+  assert.strictEqual(film.picture.ready, false);
+  assert.strictEqual(invalidations, 0);
+  // A seek can finish while currentTime stays the same. WebGL returns undefined on success.
+  uploaded = undefined;
+  assert.strictEqual(showFilms(), true);
+  assert.strictEqual(film.picture.ready, true);
+  assert.strictEqual(showFilms(), false);
+  assert.strictEqual(invalidations, 1);
+  assert.strictEqual(loops, 1);
+});
+
 test('the player loads and offers what the app calls', () => {
   for (const name of ['play', 'translate', 'mend', 'numbers']) {
     assert.strictEqual(typeof engine[name], 'function', name);

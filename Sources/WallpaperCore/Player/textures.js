@@ -165,19 +165,22 @@
       var any = false;
       ctx.films.forEach(function (each) {
         var video = each.video;
-        if (!each.seen || video.readyState < 2 || video.currentTime === each.shown || !video.videoWidth) return;
-        // Back at its start: it came to its end.
-        if (each.ended && each.shown > 0 && video.currentTime < each.shown - 0.25) {
-          each.ended.slice().forEach(function (callback) {
-            try { callback(); } catch (error) { note('a script fails in what it asked for at the end of a video: ' + error.message); }
-          });
-        }
-        each.shown = video.currentTime;
+        if (!each.seen || video.readyState < 2) return;
+        var time = video.currentTime;
+        if (time === each.shown || !video.videoWidth) return;
         gl.bindTexture(gl.TEXTURE_2D, each.layer.texture);
         gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
         gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+        // The native player returns false between decoded frames. WebGL returns undefined.
+        if (gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video) === false) return;
+        // Back at its start: it came to its end.
+        if (each.ended && each.shown > 0 && time < each.shown - 0.25) {
+          each.ended.slice().forEach(function (callback) {
+            try { callback(); } catch (error) { note('a script fails in what it asked for at the end of a video: ' + error.message); }
+          });
+        }
+        each.shown = time;
         each.picture.ready = true;
         each.users.forEach(stale);
         any = true;

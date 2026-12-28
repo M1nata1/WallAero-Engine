@@ -141,7 +141,7 @@ let package = Package(
         // The scene player's own tests (Tests/PlayerTests, for node) and its shaders through glslang.
         .testTarget(
             name: "PlayerScriptTests",
-            dependencies: ["WallpaperCore", "ShaderTranslation"],
+            dependencies: ["WallpaperCore", "ShaderTranslation", "MetalScene"],
             path: "Tests/PlayerScriptTests",
             linkerSettings: [.linkedFramework("JavaScriptCore"), .linkedLibrary("c++")]
         ),

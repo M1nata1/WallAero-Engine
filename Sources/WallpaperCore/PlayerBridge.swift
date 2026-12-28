@@ -117,6 +117,8 @@ public enum PlayerCommand: Equatable, Sendable {
     case setFiles([String: String])
     /// The scene played anew from its files.
     case replay
+    /// Restart a scene's frame requests after resuming its media.
+    case wake
     /// An event of the page's window: `resize`, or one of the pointer's, with what it carries.
     case windowEvent(String, JSONValue)
     /// A frame, at the page's time in milliseconds.
@@ -159,6 +161,7 @@ public enum PlayerCommand: Equatable, Sendable {
         case .setSceneFile(let text): return PlayerCall("__editor.setScene", [.string(text)])
         case .setFiles(let files): return PlayerCall("__editor.setFiles", [.object(files.mapValues(JSONValue.string))])
         case .replay: return PlayerCall("__replay")
+        case .wake: return PlayerCall("__player.wake")
         case .windowEvent(let name, let details): return PlayerCall("__dispatchWindow", [.string(name), details])
         case .frame(let now): return PlayerCall("__frame", [.number(now)])
         case .timer(let id): return PlayerCall("__timer", [.number(Double(id))])

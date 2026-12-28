@@ -1,4 +1,5 @@
 import Accelerate
+import CoreVideo
 import Foundation
 import Metal
 import QuartzCore
@@ -176,14 +177,12 @@ final class MetalGL {
             case GLOp.useProgram: program = int()
             case GLOp.uniform, GLOp.uniformInteger:
                 let location = int(), count = int()
-                var values: [Double] = []
-                for _ in 0..<count { values.append(next()) }
-                setUniform(location, values, integer: op == GLOp.uniformInteger)
+                guard count >= 0, count <= stream.count - at else { return }
+                setUniform(location, UnsafeBufferPointer(rebasing: stream[at..<(at + count)]))
+                at += count
             case GLOp.uniformPayload:
                 let location = int(), index = int()
-                let data = payload(index) ?? Data()
-                let values = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)).map(Double.init) }
-                setUniform(location, values, integer: false)
+                payload(index)?.withUnsafeBytes { setUniform(location, $0.bindMemory(to: Float.self)) }
             case GLOp.blendFuncSeparate: blendFunc = (int(), int(), int(), int())
             case GLOp.blendFunc: let s = int(), d = int(); blendFunc = (s, d, s, d)
             case GLOp.blendEquation: blendEquation = int()
@@ -450,18 +449,21 @@ final class MetalGL {
             } else {
                 upload(texture, pixels: rgba, width: width, height: height, bytesPerPixel: 4)
             }
-        case .texture(let frame):
+        case .video(let buffer):
+            guard let frame = CVMetalTextureGetTexture(buffer) else { return }
             // A frame of a video, already on the graphics chip: copied as it is.
             if texture.metal == nil || texture.width != frame.width || texture.height != frame.height || texture.format != frame.pixelFormat {
                 allocate(texture, width: frame.width, height: frame.height, format: frame.pixelFormat)
             }
             guard let target = texture.metal else { return }
             endEncoder()
-            let blit = ensureCommandBuffer().makeBlitCommandEncoder()!
+            // The decoder can reuse the surface only after the GPU has finished reading it.
+            let commands = ensureCommandBuffer()
+            commands.addCompletedHandler { _ in withExtendedLifetime(buffer) {} }
             if flipY {
-                blit.endEncoding()
                 drawQuad(source: frame, into: target, sourceRect: (0, frame.height, frame.width, 0), targetRect: (0, 0, frame.width, frame.height), smooth: false)
             } else {
+                let blit = commands.makeBlitCommandEncoder()!
                 blit.copy(from: frame, to: target)
                 blit.endEncoding()
             }
@@ -535,7 +537,7 @@ final class MetalGL {
     // MARK: Uniforms
 
     /// `location`: the uniform's place in the program's list (see `TranslatedProgram.uniformNames`).
-    private func setUniform(_ location: Int, _ values: [Double], integer: Bool) {
+    private func setUniform<T: BinaryFloatingPoint>(_ location: Int, _ values: UnsafeBufferPointer<T>) {
         guard let p = programs[program], location >= 0, location < p.translated.uniformNames.count else { return }
         let name = p.translated.uniformNames[location]
         if p.translated.isSampler(name) {
@@ -545,7 +547,7 @@ final class MetalGL {
         guard let member = p.translated.uniforms[name] else { return }
         p.block.withUnsafeMutableBytes { raw in
             let base = raw.baseAddress!
-            func put(_ value: Double, at offset: Int) {
+            func put(_ value: T, at offset: Int) {
                 guard offset >= 0, offset + 4 <= raw.count else { return }
                 if member.basetype == 13 { base.storeBytes(of: Float(value), toByteOffset: offset, as: Float.self) }
                 else { base.storeBytes(of: Int32(value), toByteOffset: offset, as: Int32.self) }
@@ -754,6 +756,17 @@ final class MetalGL {
         guard let source = colorTexture(of: readFB) else { return }
         flushClear(drawFB)
         guard let target = colorTexture(of: drawFB) else { return }
+        // The player's final blit reverses Y, cancelling the screen's inverted coordinates.
+        // For a matching drawable the rows are already in order, with no scaling or sampling.
+        if drawFB == 0, source.pixelFormat == target.pixelFormat, source !== target,
+           source.width == target.width, source.height == target.height,
+           s == (0, 0, source.width, source.height), d == (0, target.height, target.width, 0) {
+            endEncoder()
+            let blit = ensureCommandBuffer().makeBlitCommandEncoder()!
+            blit.copy(from: source, to: target)
+            blit.endEncoding()
+            return
+        }
         // As WebGL does: what of the source lies outside its picture is not copied, and what
         // of the target lies outside its own is not drawn; the other rectangle loses as much.
         guard let clipped = Self.clip(source: s, target: d, sourceSize: (source.width, source.height),
@@ -915,7 +928,7 @@ enum GLSource {
     /// RGBA, as the page's picture would be read: top row first, colors not multiplied by alpha.
     case pixels(Data, width: Int, height: Int)
     /// A frame already on the graphics chip — of a video.
-    case texture(MTLTexture)
+    case video(CVMetalTexture)
 }
 
 /// The numbers of WebGL the stream and the executor share.

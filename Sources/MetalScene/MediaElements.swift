@@ -33,9 +33,6 @@ final class MediaElement {
     private var ready = false
     private var suspended = false
     private(set) var ended = false
-    private var lastFrame: MTLTexture?
-    /// The frame's buffer as Metal sees it, kept for as long as its texture is used.
-    private var lastFrameBuffer: CVMetalTexture?
 
     init(kind: Kind, handle: Int, folder: URL) {
         self.kind = kind
@@ -235,18 +232,16 @@ final class MediaElement {
         return drawn ? (data, width, height) : nil
     }
 
-    /// The video's frame for now, on the graphics chip: the newest one, or the one before.
-    func frame(cache: CVMetalTextureCache) -> MTLTexture? {
-        guard let output, let player else { return lastFrame }
+    /// The scene keeps its texture between frames. Only upload newly decoded pictures.
+    func newFrame(cache: CVMetalTextureCache) -> CVMetalTexture? {
+        guard let output, let player else { return nil }
         let time = output.itemTime(forHostTime: CACurrentMediaTime())
         let at = CMTimeCompare(time, .zero) > 0 ? time : player.currentTime()
         guard output.hasNewPixelBuffer(forItemTime: at), let buffer = output.copyPixelBuffer(forItemTime: at, itemTimeForDisplay: nil) else {
-            return lastFrame
+            return nil
         }
         var texture: CVMetalTexture?
         CVMetalTextureCacheCreateTextureFromImage(nil, cache, buffer, nil, .bgra8Unorm, CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer), 0, &texture)
-        lastFrameBuffer = texture
-        lastFrame = texture.flatMap(CVMetalTextureGetTexture)
-        return lastFrame
+        return texture
     }
 }

@@ -42,30 +42,38 @@ bool gLibraryLoaded = false;
 
 // MARK: - The message loop
 
-// Chromium's work for the app's process is done on the main run loop, when Chromium asks for it
-// and a few times a second besides.
+// CEF replaces its previous delayed request when it schedules work. Use one timer on
+// the main queue, with a fallback for work Chromium doesn't explicitly schedule.
 class Pump {
  public:
+  static void Start() {
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_event_handler(timer, ^{ DoWork(); });
+    Arm(0);
+    dispatch_resume(timer);
+  }
+
+  static void Stop() {
+    dispatch_source_cancel(timer);
+    timer = nil;
+  }
+
   static void Schedule(int64_t delayMs) {
     dispatch_async(dispatch_get_main_queue(), ^{
-      ScheduleOnMain(delayMs);
+      if (gRunning) {
+        Arm(delayMs);
+      }
     });
   }
 
-  static void ScheduleOnMain(int64_t delayMs) {
-    if (!gRunning) {
-      return;
-    }
-    if (delayMs <= 0) {
-      DoWork();
-      return;
-    }
-    if (delayMs > 1000 / 30) {
-      delayMs = 1000 / 30;
-    }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayMs * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-      DoWork();
-    });
+ private:
+  static inline dispatch_source_t timer;
+  static constexpr int64_t fallbackMs = 250;
+
+  static void Arm(int64_t delayMs) {
+    const int64_t delay = MIN(MAX(delayMs, 0), fallbackMs);
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_MSEC),
+                              DISPATCH_TIME_FOREVER, delay == fallbackMs ? 10 * NSEC_PER_MSEC : 0);
   }
 
   static void DoWork() {
@@ -74,6 +82,7 @@ class Pump {
       return;
     }
     working = true;
+    Arm(fallbackMs);
     CefDoMessageLoopWork();
     working = false;
   }
@@ -451,14 +460,7 @@ class PageClient : public CefClient,
     return NO;
   }
   gRunning = true;
-  // Besides when Chromium asks for it, a few times a second.
-  [NSTimer scheduledTimerWithTimeInterval:1.0 / 30 repeats:YES block:^(NSTimer *timer) {
-    if (!gRunning) {
-      [timer invalidate];
-      return;
-    }
-    Pump::DoWork();
-  }];
+  Pump::Start();
   return YES;
 }
 
@@ -476,6 +478,7 @@ class PageClient : public CefClient,
     [NSThread sleepForTimeInterval:0.01];
   }
   gRunning = false;
+  Pump::Stop();
   CefShutdown();
 }
 

@@ -20,9 +20,9 @@ public final class MetalScenePlayer {
     private let metalLayer: CAMetalLayer
     public private(set) var notes: [String] = []
     /// Frames a second; nought for as many as the screen shows.
-    public var frameRate: Int = 30 { didSet { restartClock() } }
+    public var frameRate: Int = 30 { didSet { if frameRate != oldValue { updateClock() } } }
     /// Frames a second of the screen the scene is on, for a `frameRate` of nought.
-    public var screenRate: Int = 60 { didSet { restartClock() } }
+    public var screenRate: Int = 60 { didSet { if screenRate != oldValue && frameRate <= 0 { updateClock() } } }
     /// Set before `start` when the scene is drawn for the lock screen: what is not to be
     /// seen there is left out.
     public var rendersStill = false
@@ -52,6 +52,8 @@ public final class MetalScenePlayer {
     private var timers: [Int: Timer] = [:]
     private var frameWanted = false
     private var clock: Timer?
+    private var lastFrameTime = 0.0
+    private var running = false
     private var playing = true
     /// The memory new pixels of a texture reach the scene through, and the scene's name for it.
     private var paintPixels: (memory: UnsafeMutableRawPointer?, size: Int, array: JSValue?) = (nil, 0, nil)
@@ -139,24 +141,31 @@ public final class MetalScenePlayer {
         }
         #endif
         run(.start(settings: JSONValue(any: settings), changes: JSONValue(any: changes), fit: fit, position: position))
-        restartClock()
+        running = true
+        updateClock()
     }
 
     public func stop() {
-        clock?.invalidate()
-        clock = nil
+        running = false
+        updateClock()
         timers.values.forEach { $0.invalidate() }
         timers.removeAll()
         media.values.forEach { $0.call("remove") }
         run(.stop)
+        frameWanted = false
     }
 
     /// Pauses and resumes: a paused scene draws nothing and asks for nothing.
     public func setPlaying(_ playing: Bool, rate: Double = 1) {
+        let changed = self.playing != playing
+        guard changed || hostSettings.rate != rate else { return }
         self.playing = playing
         host(PlayerHostSettings(rate: rate, playing: playing))
+        guard changed else { return }
         media.values.forEach { if $0.kind != .image { $0.call(playing ? "resume" : "suspend") } }
-        restartClock()
+        // A scene with only a video may have gone idle while the video was suspended.
+        if playing, running { run(.wake) }
+        updateClock()
     }
 
     /// The wallpaper's sound: every sound of the scene plays at its share of `volume`.
@@ -181,6 +190,7 @@ public final class MetalScenePlayer {
 
     /// The size of what the scene is shown in, in points, and pixels to a point.
     public func setViewSize(_ size: CGSize, scale: CGFloat) {
+        guard size != self.size || scale != self.scale else { return }
         self.size = size
         self.scale = scale
         applySize()
@@ -231,9 +241,22 @@ public final class MetalScenePlayer {
     private final class Mirror {
         let layer = CALayer()
         let metal = CAMetalLayer()
+        var visible = true
         var size = CGSize(width: 1, height: 1)
     }
     private var mirrors: [Mirror] = []
+
+    private func updateMirrors() {
+        gl.mirrors = mirrors.compactMap { $0.visible ? $0.metal : nil }
+    }
+
+    /// A covered display keeps its last picture while another display continues playing.
+    public func setMirrorVisible(_ layer: CALayer, _ visible: Bool) {
+        guard let mirror = mirrors.first(where: { $0.layer === layer }), mirror.visible != visible else { return }
+        mirror.visible = visible
+        updateMirrors()
+        if visible { gl.refreshMirrors() }
+    }
 
     /// A layer for another screen's view that shows this scene, drawn once for both: each
     /// frame is copied there as it is, and laid in that view as it is laid in this one.
@@ -249,7 +272,7 @@ public final class MetalScenePlayer {
         mirror.metal.isOpaque = true
         mirror.layer.addSublayer(mirror.metal)
         mirrors.append(mirror)
-        gl.mirrors = mirrors.map(\.metal)
+        updateMirrors()
         place(mirror)
         gl.refreshMirrors()
         return mirror.layer
@@ -329,7 +352,6 @@ public final class MetalScenePlayer {
     public func showAnimations(at seconds: Double?) {
         _ = ask(.seek(seconds))
         showNow()
-        gl.present()
     }
 
     /// The scene's moment, in seconds.
@@ -360,8 +382,11 @@ public final class MetalScenePlayer {
 
     /// A frame drawn and shown at once, whether the scene plays or not.
     private func showNow() {
-        run(.frame((CACurrentMediaTime() - started) * 1000))
+        frameWanted = false
+        lastFrameTime = CACurrentMediaTime()
+        run(.frame((lastFrameTime - started) * 1000))
         gl.present()
+        if !frameWanted { updateClock() }
     }
 
     /// Gives a texture of the scene new pixels, four bytes each, and shows them at once, also
@@ -389,7 +414,7 @@ public final class MetalScenePlayer {
 
     public func removeMirror(_ layer: CALayer) {
         mirrors.removeAll { $0.layer === layer }
-        gl.mirrors = mirrors.map(\.metal)
+        updateMirrors()
     }
 
     private func place(_ mirror: Mirror) {
@@ -459,13 +484,23 @@ public final class MetalScenePlayer {
 
     // MARK: Frames
 
-    private func restartClock() {
-        clock?.invalidate()
-        clock = nil
-        // A scene paused from the start still draws until it has shown itself.
-        guard playing || !hasShownItself else { return }
+    @_spi(Testing)
+    public var frameClockActive: Bool { clock?.isValid == true }
+
+    /// Keep the timer's cadence through consecutive animation frames. When the scene
+    /// settles, the next requestAnimationFrame (e.g. from a pointer event) wakes it.
+    private func updateClock() {
+        guard running, frameWanted, playing || !hasShownItself else {
+            clock?.invalidate()
+            clock = nil
+            return
+        }
         let rate = frameRate > 0 ? Double(frameRate) : Double(max(30, screenRate))
-        let timer = Timer(timeInterval: 1 / rate, repeats: true) { [weak self] _ in self?.tick() }
+        guard clock?.timeInterval != 1 / rate else { return }
+        clock?.invalidate()
+        // Bursts of pointer events can wake an otherwise idle scene more often than its FPS cap.
+        let delay = max(0, lastFrameTime + 1 / rate - CACurrentMediaTime())
+        let timer = Timer(fire: Date(timeIntervalSinceNow: delay), interval: 1 / rate, repeats: true) { [weak self] _ in self?.tick() }
         timer.tolerance = 0.002
         RunLoop.main.add(timer, forMode: .common)
         clock = timer
@@ -473,15 +508,12 @@ public final class MetalScenePlayer {
 
     /// A frame: only if the player asked for one; a scene in which nothing moves costs nothing.
     private func tick() {
-        if !playing, hasShownItself {
-            restartClock()
+        guard frameWanted, playing || !hasShownItself else {
+            updateClock()
             return
         }
-        guard frameWanted else { return }
-        frameWanted = false
         let now = (CACurrentMediaTime() - started) * 1000
-        run(.frame(now))
-        gl.present()
+        showNow()
         if measuresFrames { frameTimes.append((CACurrentMediaTime() - started) * 1000 - now) }
         // Shown once its pictures are all there, or after a few seconds whatever came: a scene
         // drawn while they arrive shows black, and its water ripples on what was not yet there.
@@ -591,7 +623,7 @@ public final class MetalScenePlayer {
             } else if let item = self.media[handle] {
                 switch item.kind {
                 case .image: source = item.pixels.map { GLSource.pixels($0, width: item.pictureSize.0, height: item.pictureSize.1) }
-                case .video: source = self.textureCache.flatMap(item.frame(cache:)).map(GLSource.texture)
+                case .video: source = self.textureCache.flatMap(item.newFrame(cache:)).map(GLSource.video)
                 case .audio: source = nil
                 }
             } else {
@@ -710,7 +742,11 @@ public final class MetalScenePlayer {
             self?.timers.removeValue(forKey: id)?.invalidate()
         }
         define("cancelTimer", cancelTimer)
-        let wantFrame: @convention(block) () -> Void = { [weak self] in self?.frameWanted = true }
+        let wantFrame: @convention(block) () -> Void = { [weak self] in
+            guard let self else { return }
+            self.frameWanted = true
+            if self.clock == nil { self.updateClock() }
+        }
         define(PlayerEvent.wantFrame.rawValue, wantFrame)
         let now: @convention(block) () -> Double = { [weak self] in ((CACurrentMediaTime() - (self?.started ?? 0)) * 1000) }
         define("now", now)

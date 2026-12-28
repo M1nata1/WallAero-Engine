@@ -349,10 +349,15 @@ final class WallpaperManager: NSObject, ObservableObject {
             screen.watchesCover = preferences.pauseWhenCovered
         }
         // A wallpaper shared by several displays plays while any of them shows it.
-        func visible(_ screen: ScreenWallpaper) -> Bool { !preferences.pauseWhenCovered || screen.isVisibleOnScreen }
+        var visibleRoots = Set<String>()
+        for screen in screens.values {
+            let visible = !preferences.pauseWhenCovered || screen.isVisibleOnScreen
+            screen.view.mirrorVisible = visible
+            if visible { visibleRoots.insert((screen.leader ?? screen).displayID) }
+        }
         for screen in screens.values {
             let root = screen.leader ?? screen
-            let seen = screens.values.contains { ($0.leader ?? $0) === root && visible($0) }
+            let seen = visibleRoots.contains(root.displayID)
             screen.setPlaying(pauseReason == nil && seen, rate: Float(screen.item?.shownSettings.speed ?? 1))
         }
         // Unlike the picture, the music goes on while windows cover the desktop: songs that
@@ -402,7 +407,8 @@ final class WallpaperManager: NSObject, ObservableObject {
     /// again, and its still too if it serves as the macOS wallpaper.
     /// A video wallpaper's file was made anew: the displays that show it play it again from it.
     func videoFileDidChange(_ item: Wallpaper) {
-        for screen in screens.values where screen.item?.id == item.id {
+        // Followers reattach when the new player is installed on their leader.
+        for screen in screens.values where screen.item?.id == item.id && screen.leader == nil {
             screen.view.showVideo(at: library.fileURL(for: item))
         }
     }
