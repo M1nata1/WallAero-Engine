@@ -13,19 +13,16 @@
     var particleProgram = link([
       '#version 300 es',
       'in vec2 a_TexCoord;',
-      'in vec4 a_Place;',  // where its middle is on the scene, its size and how far it is turned
+      'in vec4 a_Place;',  // centre and size
       'in vec4 a_Color;',
       'in vec4 a_Frame;',  // where in the texture its picture is
-      'in vec4 a_More;',   // how many times longer than wide it is drawn
-      'uniform mat2 u_Linear;',
+      'in vec4 a_More;',   // projected right and up vectors
       'uniform vec2 u_Scene;',
       'out vec2 v_Uv;',
       'out vec4 v_Color;',
       'void main() {',
-      '  vec2 corner = vec2(a_TexCoord.x - 0.5, (0.5 - a_TexCoord.y) * a_More.x);',
-      '  float c = cos(a_Place.w);',
-      '  float s = sin(a_Place.w);',
-      '  vec2 at = a_Place.xy + u_Linear * (vec2(corner.x * c - corner.y * s, corner.x * s + corner.y * c) * a_Place.z);',
+      '  vec2 corner = a_More.xy * (a_TexCoord.x - 0.5) + a_More.zw * (0.5 - a_TexCoord.y);',
+      '  vec2 at = a_Place.xy + corner * a_Place.z;',
       '  gl_Position = vec4(2.0 * at.x / u_Scene.x - 1.0, 1.0 - 2.0 * at.y / u_Scene.y, 0.0, 1.0);',
       '  v_Uv = a_Frame.xy + a_TexCoord * a_Frame.zw;',
       '  v_Color = a_Color;',
@@ -56,24 +53,20 @@
       'in vec4 a_Color;',
       'in vec4 a_Frame;',
       'in vec4 a_More;',
-      'uniform mat2 u_Linear;',
       'uniform vec2 u_Scene;',
       'out vec2 v_Uv;',
       'out vec2 v_Local;',
       'out vec4 v_Color;',
-      'out float v_Size;',
-      'out float v_Turn;',
+      'out vec4 v_Axes;',
       'void main() {',
-      '  vec2 corner = vec2(a_TexCoord.x - 0.5, (0.5 - a_TexCoord.y) * a_More.x);',
-      '  float c = cos(a_Place.w);',
-      '  float s = sin(a_Place.w);',
-      '  vec2 at = a_Place.xy + u_Linear * (vec2(corner.x * c - corner.y * s, corner.x * s + corner.y * c) * a_Place.z);',
+      '  vec2 corner = a_More.xy * (a_TexCoord.x - 0.5) + a_More.zw * (0.5 - a_TexCoord.y);',
+      '  vec2 at = a_Place.xy + corner * a_Place.z;',
       '  gl_Position = vec4(2.0 * at.x / u_Scene.x - 1.0, 1.0 - 2.0 * at.y / u_Scene.y, 0.0, 1.0);',
       '  v_Uv = a_Frame.xy + a_TexCoord * a_Frame.zw;',
       '  v_Local = vec2(a_TexCoord.x * 2.0 - 1.0, 1.0 - a_TexCoord.y * 2.0);',
       '  v_Color = a_Color;',
-      '  v_Size = a_Place.z;',
-      '  v_Turn = a_Place.w;',
+      '  v_Axes = vec4(a_More.xy / max(0.00001, length(a_More.xy)),',
+      '                a_More.zw / max(0.00001, length(a_More.zw)));',
       '}'
     ].join('\n'), [
       '#version 300 es',
@@ -81,8 +74,7 @@
       'in vec2 v_Uv;',
       'in vec2 v_Local;',
       'in vec4 v_Color;',
-      'in float v_Size;',
-      'in float v_Turn;',
+      'in vec4 v_Axes;',
       'uniform sampler2D u_Texture;',
       'uniform sampler2D u_Normal;',
       'uniform int u_NormalChannels;',
@@ -117,8 +109,7 @@
       '    float mask = n.a;',
       '    if (u_NormalChannels == 2) { facing = vec2(n.g, 1.0 - n.r) * 2.0 - 1.0; mask = 1.0; }',
       '    if (u_NormalChannels == 3) { facing = vec2(n.a * 2.0 - u_NormalLevel, 1.0 - n.g * 2.0); mask = n.r; }',
-      '    float c = cos(v_Turn), s = sin(v_Turn);',
-      '    slope = vec2(facing.x * c - facing.y * s, facing.x * s + facing.y * c) * vec2(1.0, -1.0) * mask;',
+      '    slope = (facing.x * v_Axes.xy + facing.y * v_Axes.zw) * vec2(1.0, -1.0) * mask;',
       '  }',
       '  vec2 at = gl_FragCoord.xy / u_BehindSize + slope * u_Amount * v_Color.a;',
       '  vec3 behind = texture(u_Behind, at).rgb;',
@@ -130,10 +121,9 @@
     // Engine's window a soft halo given alpha 3 shows three times as far out, and one of 1/3
     // given 3 as one of 1 (3598808038's vapor, alpha 2 and 3, is that much thicker).
     var FLOATS = 16; // to a particle, for the shader
-    // How far in front of a flat scene's middle Wallpaper Engine's rope shader puts the eye it
-    // turns its bands to, in the scene's units, whatever the scene's size (measured: 1975 to
-    // 2110 on scenes of 3840 by 2160 and 1920 by 1080).
-    var ROPE_EYE = 2048;
+    // In a flat scene, sprite trails with a Z velocity reveal the distance
+    // to the eye. At 2000 their outlines also match the measured rope range.
+    var FLAT_EYE = 2000;
     // A particle's square is half its size on a side: Wallpaper Engine hands its shaders half
     // the size and its sprite spans that much (measured in its own window: white squares of
     // 30 are 5 pixels at a third). Turned by its random angle a square reaches 0.71 of its
@@ -297,6 +287,7 @@
         case 'lifetimerandom':
           least = number(said.min, standard.initializers.lifetimerandom.min);
           most = number(said.max, standard.initializers.lifetimerandom.max);
+          system.meanLife = (least + most) / 2;
           return function (particle) { particle.life = Math.max(0.001, pick(least, most)); };
         case 'sizerandom':
           least = number(said.min, standard.initializers.sizerandom.min);
@@ -325,15 +316,21 @@
             particle.blue = mix(least[2], most[2], share);
           };
         case 'rotationrandom':
-          // Without bounds a particle is turned anyhow, up to a whole turn (Wallpaper Engine
-          // draws the squares of such a fog every which way).
-          least = numbers(said.min, 3, standard.initializers.rotationrandom.min)[2];
-          most = numbers(said.max, 3, standard.initializers.rotationrandom.max)[2];
-          return function (particle) { particle.angle = pick(least, most); };
         case 'angularvelocityrandom':
-          least = numbers(said.min, 3, standard.initializers.angularvelocityrandom.min)[2];
-          most = numbers(said.max, 3, standard.initializers.angularvelocityrandom.max)[2];
-          return function (particle) { particle.spin = pick(least, most); };
+          var rotation = key(said.name) === 'rotationrandom';
+          var range = rotation ? standard.initializers.rotationrandom : standard.initializers.angularvelocityrandom;
+          least = numbers(said.min, 3, range.min);
+          most = numbers(said.max, 3, range.max);
+          return function (particle) {
+            var z = pick(least[2], most[2]);
+            var x = least[0] === most[0] ? least[0] : pick(least[0], most[0]);
+            var y = least[1] === most[1] ? least[1] : pick(least[1], most[1]);
+            if (rotation) {
+              particle.angle = z; particle.angleX = x; particle.angleY = y;
+            } else {
+              particle.spin = z; particle.spinX = x; particle.spinY = y;
+            }
+          };
         case 'turbulentvelocityrandom':
           var tv = standard.initializers.turbulentvelocityrandom;
           var forward = numbers(said.forward, 3, tv.forward), right = numbers(said.right, 3, tv.right);
@@ -441,6 +438,11 @@
             particle.x = here[0] + dx * share + (particle.x - along * dx) * scatter + direction[0] * bend;
             particle.y = here[1] + dy * share + (particle.y - along * dy) * scatter + direction[1] * bend;
             particle.z = here[2] + dz * share + (particle.z - along * dz) * scatter + direction[2] * bend;
+            if (flags & 2) {
+              particle.vx *= curve;
+              particle.vy *= curve;
+              particle.vz *= curve;
+            }
             if (flags & 4) particle.size *= 1 - taper * (1 - curve);
           };
         case 'colorlist':
@@ -650,8 +652,16 @@
           take(p, parent, 'vy', false, 1);
           take(p, parent, 'vz', false, 1);
         }
-        if (property === 'rotation' || property === 'angle') take(p, parent, 'angle', false, 1);
-        if (property === 'angularvelocity') take(p, parent, 'spin', false, 1);
+        if (property === 'rotation' || property === 'angle') {
+          take(p, parent, 'angleX', false, 1);
+          take(p, parent, 'angleY', false, 1);
+          take(p, parent, 'angle', false, 1);
+        }
+        if (property === 'angularvelocity') {
+          take(p, parent, 'spinX', false, 1);
+          take(p, parent, 'spinY', false, 1);
+          take(p, parent, 'spin', false, 1);
+        }
       };
     }
 
@@ -678,17 +688,12 @@
         return hash(particle.id, salt, 3) * (0.5 + 0.5 * Math.sin((particle.age + phase(particle, salt)) * frequency(particle, salt)));
       }
       // WE advances position with the accelerated velocity, then applies drag.
-      // For frames longer than 25 ms only the drag interval is compressed.
-      function retention(drag, seconds) {
-        var interval = seconds <= 0.025 ? seconds : 0.025 * Math.pow(40 * seconds, 0.3);
-        return Math.max(0, 1 - drag * interval);
-      }
       switch (key(said.name)) {
         case 'movement':
           var gravity = numbers(said.gravity, 3, standard.operators.movement.gravity);
           var drag = number(said.drag, standard.operators.movement.drag);
           return function (particle, seconds) {
-            var keep = retention(drag, seconds), pull = system.speedBy * seconds;
+            var keep = Math.max(0, 1 - drag * system.forceTime), pull = system.speedBy * seconds;
             particle.vx += gravity[0] * pull;
             particle.vy += gravity[1] * pull;
             particle.vz += gravity[2] * pull;
@@ -700,12 +705,19 @@
             particle.vz *= keep;
           };
         case 'angularmovement':
-          var force = numbers(said.force, 3, standard.operators.angularmovement.force)[2];
+          var force = numbers(said.force, 3, standard.operators.angularmovement.force);
           var slowing = number(said.drag, standard.operators.angularmovement.drag);
           return function (particle, seconds) {
-            particle.spin += force * seconds;
+            var dt = system.speedBy * seconds, damping = Math.max(0, 1 - slowing * system.forceTime);
+            particle.spinX += force[0] * dt;
+            particle.spinY += force[1] * dt;
+            particle.spin += force[2] * dt;
+            particle.angleX += particle.spinX * seconds;
+            particle.angleY += particle.spinY * seconds;
             particle.angle += particle.spin * seconds;
-            particle.spin *= retention(slowing, seconds);
+            particle.spinX *= damping;
+            particle.spinY *= damping;
+            particle.spin *= damping;
           };
         case 'alphafade':
           var fadeIn = number(said.fadeintime, standard.operators.alphafade.fadeintime), fadeOut = number(said.fadeouttime, standard.operators.alphafade.fadeouttime);
@@ -740,23 +752,27 @@
           var mask = numbers(said.mask, 3, standard.operators.oscillateposition.mask);
           var swingLow = number(said.scalemin, standard.operators.oscillateposition.scalemin), swingHigh = number(said.scalemax, standard.operators.oscillateposition.scalemax);
           return function (particle, seconds, share) {
-            // Apply the displacement of this step. An operator faded out leaves
-            // the particle where it is, and an oscillator starts at zero displacement.
-            var f = frequency(particle, 41), t = (particle.age + phase(particle, 41)) * f;
+            // WE starts the oscillator one birth frame before zero. Keep that
+            // offset when later frames have different lengths or the wave drifts.
+            var f = frequency(particle, 41) * system.speedBy;
+            var t = (particle.age - particle.firstStep + phase(particle, 41)) * f;
             var swing = mix(swingLow, swingHigh, hash(particle.id, 43, 3)) * weight(share);
-            var delta = (Math.sin(t) - Math.sin(t - seconds * f)) * swing;
+            var delta = (Math.sin(t + seconds * f) - Math.sin(t)) * swing;
             particle.x += mask[0] * delta;
             particle.z += mask[2] * delta;
             t += particle.seed * Math.PI * 2;
-            particle.y += mask[1] * (Math.sin(t) - Math.sin(t - seconds * f)) * swing;
+            particle.y += mask[1] * (Math.sin(t + seconds * f) - Math.sin(t)) * swing;
           };
         case 'turbulence':
           var grain = number(said.scale, settings.scale), pace = number(said.timescale, settings.timescale);
           var pushLow = number(said.speedmin, settings.speedmin), pushHigh = number(said.speedmax, settings.speedmax);
           var along = numbers(said.mask, 3, settings.mask);
+          // The phase is a fixed displacement per particle. Only the width of
+          // the interval matters: 5..6 behaves like 0..1 and 1..1 like 0..0.
+          var span = Math.max(0, number(said.phasemax, settings.phasemax) - phaseLow);
           return function (particle, seconds, share) {
-            var push = mix(pushLow, pushHigh, hash(particle.id, 47, 4)) * seconds * weight(share);
-            var at = system.age * pace;
+            var push = mix(pushLow, pushHigh, hash(particle.id, 47, 4)) * system.forceTime * system.speedBy * weight(share);
+            var at = system.age * pace + particle.seed * span;
             var x = (particle.x + at) * grain, y = (particle.y + at) * grain, z = (particle.z + at) * grain;
             if (along[0]) particle.vx += along[0] * push * particleNoise3(x, y, z);
             if (along[1]) particle.vy += along[1] * push * particleNoise3(z, x, y);
@@ -771,7 +787,7 @@
             var dx = point[0] - particle.x, dy = point[1] - particle.y, dz = point[2] - particle.z;
             var far = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (far < 0.0001 || far >= reach) return;
-            var by = pull * (1 - far / reach) * seconds * weight(share) / far;
+            var by = pull * (1 - far / reach) * system.forceTime * system.speedBy * weight(share) / far;
             particle.vx += dx * by;
             particle.vy += dy * by;
             particle.vz += dz * by;
@@ -780,19 +796,21 @@
         case 'vortex':
           // Swept round one of the system's points: fastest within the inner distance, less
           // and less up to the outer one.
-          var about = number(said.controlpoint, standard.operators.vortex.controlpoint), swirlAt = numbers(key(said.name) === 'vortex' ? said.offset : undefined, 3, standard.operators.vortex.offset);
+          var legacy = key(said.name) === 'vortex';
+          var about = number(said.controlpoint, standard.operators.vortex.controlpoint), swirlAt = numbers(legacy ? said.offset : undefined, 3, standard.operators.vortex.offset);
           var inner = number(said.distanceinner, standard.operators.vortex.distanceinner), outer = number(said.distanceouter, standard.operators.vortex.distanceouter);
           var swiftest = number(said.speedinner, standard.operators.vortex.speedinner), slowest = number(said.speedouter, standard.operators.vortex.speedouter);
           var axis = numbers(said.axis, 3, standard.operators.vortex.axis);
           var axisLength = Math.hypot(axis[0], axis[1], axis[2]) || 1;
           var cylinder = (number(said.flags, 0) & 1) !== 0;
-          return function (particle, seconds) {
+          return function (particle, seconds, share) {
             var point = system.pointAt(about);
             var dx = particle.x - point[0] - swirlAt[0], dy = particle.y - point[1] - swirlAt[1], dz = particle.z - point[2] - swirlAt[2];
             var tx = dy * axis[2] - dz * axis[1], ty = dz * axis[0] - dx * axis[2], tz = dx * axis[1] - dy * axis[0];
             var far = cylinder ? Math.hypot(tx, ty, tz) / axisLength : Math.hypot(dx, dy, dz);
             if (far < 0.0001) return;
-            var by = mix(swiftest, slowest, ramp(far, inner, outer)) * seconds / (far * axisLength);
+            var by = mix(swiftest, slowest, ramp(far, inner, outer)) * system.forceTime * system.speedBy / (far * axisLength);
+            if (!legacy) by *= weight(share);
             particle.vx += tx * by;
             particle.vy += ty * by;
             particle.vz += tz * by;
@@ -832,23 +850,29 @@
             var dx = particle.x - point[0], dy = particle.y - point[1], dz = particle.z - point[2];
             var far = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (far < 0.0001) return;
-            var by = (keptAt - far) / far * Math.min(1, firm * seconds) * weight(share);
+            // Zero strength locks the radius immediately. A positive value
+            // approaches it over time, a negative one disables correction.
+            var amount = firm === 0 ? 1 : Math.max(0, Math.min(1, firm * seconds));
+            var by = (keptAt - far) / far * amount * weight(share);
             particle.x += dx * by;
             particle.y += dy * by;
             particle.z += dz * by;
           };
         case 'maintaindistancebetweencontrolpoints':
-          // Kept on the way between two of the system's points, as on a string held between them.
-          var endA = number(said.controlpointstart, standard.operators.maintaindistancebetweencontrolpoints.controlpointstart), endB = number(said.controlpointend, standard.operators.maintaindistancebetweencontrolpoints.controlpointend), hold = number(said.variablestrength, standard.operators.maintaindistancebetweencontrolpoints.variablestrength);
-          return function (particle, seconds) {
+          // Confine the particle between the two endpoint planes. Keep the
+          // perpendicular scatter of a beam, including when an end moves.
+          var endA = number(said.controlpointstart, settings.controlpointstart);
+          var endB = number(said.controlpointend, settings.controlpointend);
+          return function (particle, seconds, share) {
             var a = system.pointAt(endA), b = system.pointAt(endB);
             var wx = b[0] - a[0], wy = b[1] - a[1], wz = b[2] - a[2];
             var length = wx * wx + wy * wy + wz * wz;
-            var along = length > 0 ? Math.max(0, Math.min(1, ((particle.x - a[0]) * wx + (particle.y - a[1]) * wy + (particle.z - a[2]) * wz) / length)) : 0;
-            var by = Math.min(1, hold * seconds);
-            particle.x += (a[0] + wx * along - particle.x) * by;
-            particle.y += (a[1] + wy * along - particle.y) * by;
-            particle.z += (a[2] + wz * along - particle.z) * by;
+            if (!length) return;
+            var along = ((particle.x - a[0]) * wx + (particle.y - a[1]) * wy + (particle.z - a[2]) * wz) / length;
+            var by = (Math.max(0, Math.min(1, along)) - along) * weight(share);
+            particle.x += wx * by;
+            particle.y += wy * by;
+            particle.z += wz * by;
           };
         case 'boids':
           // A flock: drawn to the middle of those near it and kept apart from the nearest,
@@ -1134,9 +1158,7 @@
       system.age = 0;
       system.particles = [];
       system.made = 0;
-      // A particle that bends what is behind it, a drop on glass, has for its pictures how it
-      // bends it rather than what it looks like. The bending is not drawn here; such a drop
-      // shows as a clear bead.
+      // Refracting particles sample the scene through their normal map.
       system.refracts = number(plain((material.combos || {}).REFRACT), 0) === 1 && !!refractProgram;
       system.refractAmount = number(plain((material.constantshadervalues || {}).ui_editor_properties_refract_amount), 0.05);
       system.picture = texture('materials/' + ((material.textures || [])[0] || 'particle/dot'));
@@ -1318,6 +1340,8 @@
       });
       system.initializers = (said.initializer || []).map(function (each) { return initializer(each, system); }).filter(Boolean);
       system.operators = (said.operator || []).map(function (each) { return operator(each, system); }).filter(Boolean);
+      // Each sprite renderer draws the same live particles, in file order.
+      var renderers = [];
       (said.renderer || []).forEach(function (renderer) {
         var kind = key(renderer.name);
         if (kind === 'rope') {
@@ -1328,15 +1352,22 @@
           system.subdivision = Math.max(0, Math.min(16, Math.round(number(plain(renderer.subdivision), 3))));
         } else if (kind === 'spritetrail') {
           // Stretched along its way: so many times its width to a unit of speed, within bounds.
-          system.trail = { by: number(renderer.length, 0.05), least: Math.max(0, number(renderer.minlength, 0)),
-                           most: Math.max(0, number(renderer.maxlength, 10)) };
+          renderers.push({ trail: {
+            by: number(renderer.length, 0.05), least: Math.max(0, number(renderer.minlength, 0)),
+            most: Math.max(0, number(renderer.maxlength, 10))
+          } });
         } else if (kind === 'ropetrail') {
           // A tail behind each particle, through where it has been in the last seconds.
           system.tails = Math.max(0.02, number(renderer.length, 1));
+          system.segments = Math.max(2, Math.min(256, Math.round(number(plain(renderer.segments), 4))));
+          system.trailStep = system.tails / system.segments;
+          system.trailSubdivision = Math.max(0, Math.min(64, Math.round(number(plain(renderer.subdivision), 3))));
         } else if (kind === 'sprite') {
-          // Which way a sprite lies in a scene in three dimensions: turned to the eye (screen),
-          // standing up and turned to it about the up axis (upright), or lying flat (fixed).
-          system.orientation = key(String(plain(renderer.orientation) || 'screen'));
+          renderers.push({
+            orientation: key(String(plain(renderer.orientation) || 'screen')),
+            axis: numbers(renderer.axis, 3, [0, 1, 0]),
+            cameraAligned: (number(renderer.flags, 0) & 1) !== 0
+          });
         } else {
           note('“' + name + '”: particles drawn as “' + renderer.name + '” are drawn as plain sprites');
         }
@@ -1407,7 +1438,7 @@
 
       function make(emitter, instance, cycle) {
         var particle = { id: ++system.made, seed: Math.random(), age: 0, life: 1, size: 1, alpha: 1, red: 1, green: 1, blue: 1,
-                         angle: 0, spin: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, from: instance, base: instance.at.slice() };
+                         angle: 0, angleX: 0, angleY: 0, spin: 0, spinX: 0, spinY: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, from: instance, base: instance.at.slice() };
         var away = [0, 0, 0];
         var axis;
         var spot = emitter.picture ? opaqueSpot(emitter.picture) : null;
@@ -1467,6 +1498,9 @@
         particle.vx *= system.speedBy;
         particle.vy *= system.speedBy;
         particle.vz *= system.speedBy;
+        particle.spinX *= system.speedBy;
+        particle.spinY *= system.speedBy;
+        particle.spin *= system.speedBy;
         particle.life *= system.lifeBy;
         system.particles.push(particle);
         instance.alive++;
@@ -1485,6 +1519,10 @@
       system.step = function (seconds) {
         // What scripts make of the scene's change, taken up as it comes.
         if (steered) system.settle();
+        // On long frames WE shortens the interval for drag, attraction, vortex
+        // and turbulence before applying the instance rate. Gravity, position
+        // and particle age still advance by the full scaled frame duration.
+        system.forceTime = (seconds <= 0.025 ? seconds : 0.025 * Math.pow(40 * seconds, 0.3)) * system.pace;
         seconds *= system.pace;
         system.age += seconds;
         if (points.some(function (point) { return point.follows; })) findPointer();
@@ -1547,16 +1585,17 @@
           particle.greenNow = particle.green;
           particle.blueNow = particle.blue;
           var share = particle.age / particle.life;
-          system.operators.forEach(function (change) { change(particle, seconds, share); });
+          if (particle.age === 0) particle.firstStep = seconds;
           if (system.tails) {
-            // Where it has been, many times a tail's length, the oldest first — with one
-            // place at or before the tail's end kept, for the end to be put between the two.
+            // A fixed number of previous positions, starting at birth. WE takes
+            // at most one sample per frame and restarts the timer at that sample.
             var path = particle.path || (particle.path = []);
-            if (!path.length || system.age - path[path.length - 1][2] >= system.tails / 48) {
-              path.push([particle.x, particle.y, system.age, particle.z]);
+            if (!path.length || particle.age - path[path.length - 1][3] >= system.trailStep) {
+              if (path.length === system.segments) path.shift();
+              path.push([particle.x, particle.y, particle.z, particle.age]);
             }
-            while (path.length > 1 && system.age - path[1][2] >= system.tails) path.shift();
           }
+          system.operators.forEach(function (change) { change(particle, seconds, share); });
           particle.age += seconds;
           alive.push(particle);
         });
@@ -1572,21 +1611,119 @@
         }
       };
 
-      // The places a rope trail runs through, the oldest first, the particle itself last, each
-      // with how far along the tail it is in time (0 at its end, 1 at the particle). The end is
-      // just as long ago as the tail is long, put between the two places it falls between, so
-      // the tail moves on smoothly and does not lose a piece each time a place is let go.
-      function tailOf(particle) {
-        var path = particle.path || [];
-        var spots = path.map(function (spot) { return [spot[0], spot[1], spot[3] || 0, spot[2]]; });
-        spots.push([particle.x, particle.y, particle.z, system.age]);
-        var cut = system.age - system.tails;
-        if (spots.length > 1 && spots[0][3] < cut) {
-          var a = spots[0], b = spots[1], share = (cut - a[3]) / Math.max(1e-6, b[3] - a[3]);
-          spots[0] = [mix(a[0], b[0], share), mix(a[1], b[1], share), mix(a[2], b[2], share), cut];
+      // Cubic interpolation for both ropes and trails. Ends have just one neighbour.
+      function curvePoint(before, start, end, after, s, dimensions) {
+        var o = 1 - s, b0 = o * o * o, b1 = 3 * s * o * o, b2 = 3 * s * s * o, b3 = s * s * s;
+        var spot = [];
+        for (var axis = 0; axis < dimensions; axis++) {
+          var pull0 = start[axis] + 0.15 * (end[axis] - before[axis]);
+          var pull1 = end[axis] + 0.15 * (start[axis] - after[axis]);
+          spot.push(b0 * start[axis] + b1 * pull0 + b2 * pull1 + b3 * end[axis]);
         }
-        var from = spots[0][3], span = Math.max(1e-6, system.age - from);
-        return spots.map(function (spot) { return [spot[0], spot[1], spot[2], (spot[3] - from) / span]; });
+        return spot;
+      }
+
+      // The head moves every frame. Its partial interval extends a growing
+      // trail, then scrolls the UVs over a fixed number of complete intervals.
+      function tailOf(particle) {
+        var path = particle.path || [], count = path.length;
+        if (!count) return [];
+        var phase = Math.min(1, (particle.age - path[count - 1][3]) / system.trailStep);
+        var span = count - 1 + (count < system.segments ? phase : 0);
+        if (span <= 0) return [];
+        var points = path.map(function (p, i) {
+          return [p[0], p[1], p[2], 1 - (count - 1 - i + phase) / span];
+        });
+        points.push([particle.x, particle.y, particle.z, 1]);
+        // Limit extra points on very dense systems. Keep every authored history sample.
+        var intervals = system.segments * system.particles.length;
+        var between = Math.min(system.trailSubdivision, Math.floor(65536 / intervals));
+        if (!between) return points;
+        var result = [];
+        for (var i = 0; i < count; i++) {
+          var start = points[i], end = points[i + 1];
+          result.push(start);
+          for (var step = 1; step <= between; step++) {
+            var s = smooth01(0, 1, step / (between + 1));
+            var spot = curvePoint(points[i - 1] || start, start, end, points[i + 2] || end, s, 3);
+            spot.push(mix(start[3], end[3], s));
+            result.push(spot);
+          }
+        }
+        result.push(points[count]);
+        return result;
+      }
+
+      function unit(v) { var l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }
+      function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+
+      function direction(m, v) {
+        return [m[0] * v[0] + m[4] * v[1] + m[8] * v[2],
+                m[1] * v[0] + m[5] * v[1] + m[9] * v[2],
+                m[2] * v[0] + m[6] * v[1] + m[10] * v[2]];
+      }
+
+      // The camera and particle velocity must be in the same coordinate system,
+      // including when the emitter is scaled differently on each axis.
+      function localEye(back, eye) {
+        var v = direction(back, eye);
+        return [v[0] + back[12], v[1] + back[13], v[2] + back[14]];
+      }
+
+      function spriteAxes(renderer, back, viewRight, viewUp) {
+        var axis = renderer.axis || [0, 1, 0], right, up;
+        var front = unit(direction(back, cross(viewRight, viewUp)));
+        if (renderer.orientation === 'fixed') {
+          front = unit(axis);
+          right = front[0] || front[2] ? unit([front[2], 0, -front[0]]) : [1, 0, 0];
+          up = cross(front, right);
+          if (renderer.cameraAligned) return [right, up, front].map(function (v) { return unit(direction(back, v)); });
+        } else if (renderer.cameraAligned) {
+          right = unit(direction(back, viewRight));
+          up = unit(cross(front, right));
+        } else if (renderer.orientation === 'upright') {
+          up = unit(axis);
+          right = unit(cross(up, front));
+          front = cross(right, up);
+        } else {
+          // Screen sprites retain layer roll unless the first flag is set.
+          right = unit([front[2], 0, -front[0]]);
+          if (!right[0] && !right[2]) right = [1, 0, 0];
+          up = cross(front, right);
+        }
+        return [right, up, front];
+      }
+
+      function stretchSprite(p, trail, eye, right, up) {
+        var vx = p.vx, vy = p.vy, vz = p.vz;
+        var speed = Math.hypot(vx, vy, vz);
+        var stretch = speed ? Math.max(trail.least, Math.min(trail.most, speed * trail.by)) / speed : 0;
+        var dx = p.x - eye[0], dy = p.y - eye[1], dz = p.z - eye[2];
+        var rx = dy * vz - dz * vy, ry = dz * vx - dx * vz, rz = dx * vy - dy * vx;
+        var width = Math.hypot(rx, ry, rz) || 1;
+        right[0] = rx / width; right[1] = ry / width; right[2] = rz / width;
+        up[0] = vx * stretch; up[1] = vy * stretch; up[2] = vz * stretch;
+      }
+
+      // Rotate about Z, X and Y in that order before projecting the sprite.
+      // Write both tangents into scratch storage shared by all particles in a draw.
+      function turnSprite(p, axes, right, up) {
+        var c = Math.cos(p.angle), s = Math.sin(p.angle);
+        if (!p.angleX && !p.angleY) {
+          for (var i = 0; i < 3; i++) {
+            right[i] = axes[0][i] * c - axes[1][i] * s;
+            up[i] = axes[0][i] * s + axes[1][i] * c;
+          }
+          return;
+        }
+        var cx = Math.cos(p.angleX), sx = Math.sin(p.angleX);
+        var cy = Math.cos(p.angleY), sy = Math.sin(p.angleY);
+        for (var k = 0; k < 3; k++) {
+          var x = axes[0][k] * cy + axes[2][k] * sy;
+          var y = axes[1][k] * cx + (axes[0][k] * sy - axes[2][k] * cy) * sx;
+          right[k] = x * c - y * s;
+          up[k] = x * s + y * c;
+        }
       }
 
       // How far the eye is from the scene, for particles with depth.
@@ -1597,30 +1734,21 @@
       // to the eye — or, for a trail, stretched along its way; a rope trail is a band through
       // where the particle has been, turned to the eye. All of it then goes through the
       // system's whole matrix, its scale on each axis with it, and is hidden behind models.
-      function drawDeep() {
+      function drawDeep(renderer) {
         var stands = placement();
         if (!stands.visible || !system.particles.length || !deepParticleProgram) return;
         var model = stands.matrix;
         var back = m4invert(model);
-        function inward(v) { return [back[0] * v[0] + back[4] * v[1] + back[8] * v[2], back[1] * v[0] + back[5] * v[1] + back[9] * v[2], back[2] * v[0] + back[6] * v[1] + back[10] * v[2]]; }
         var basis = eyeBasis();
-        // Which way the eye's right and up are in the system's own space, a unit long there,
-        // as Wallpaper Engine's particle shader takes them: what is drawn is then as much
-        // larger as the system is scaled (3737268876's fairy: a glow scaled 0.35 within one
-        // scaled 0.59).
-        var viewRight = unit(inward(basis.right)), viewUp = unit(inward(basis.up));
         var wholeScale = Math.cbrt(Math.abs(model[0] * (model[5] * model[10] - model[6] * model[9]) - model[4] * (model[1] * model[10] - model[2] * model[9]) + model[8] * (model[1] * model[6] - model[2] * model[5]))) || 1;
-        var eye = basis.eye, eyeHere = [back[0] * eye[0] + back[4] * eye[1] + back[8] * eye[2] + back[12],
-                                        back[1] * eye[0] + back[5] * eye[1] + back[9] * eye[2] + back[13],
-                                        back[2] * eye[0] + back[6] * eye[1] + back[10] * eye[2] + back[14]];
-        function unit(v) { var l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }
-        function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+        var eye = basis.eye, eyeHere = localEye(back, eye);
+        var axes = renderer && !renderer.trail && spriteAxes(renderer, back, basis.right, basis.up);
         var see = system.alphaBy * stands.alpha, state = system.state;
         var frames = sheetFrames(system.picture);
         var layer = system.picture.layers[0];
         var ratio = frames && frames[0] ? (frames[0][3] * (layer.height || 1)) / Math.max(1e-6, frames[0][2] * (layer.width || 1))
                                         : (layer.height || 1) / Math.max(1, layer.width || 1);
-        var out = [];
+        var out = [], right = [], up = [];
         function corner(p, u, v, cell, tint) {
           out.push(p[0], p[1], p[2], cell ? cell[0] + u * cell[2] : u, cell ? cell[1] + v * cell[3] : v, tint[0], tint[1], tint[2], tint[3]);
         }
@@ -1632,7 +1760,7 @@
           var cell = frames ? frames[system.randomFrame
             ? Math.floor(hash(particle.id, 3, 11) * frames.length) % frames.length
             : Math.min(frames.length - 1, Math.floor((((particle.age / particle.life) * system.frameRuns) % 1) * frames.length))] : null;
-          if (system.tails) {
+          if (!renderer && system.tails) {
             // As the rope trails of flat scenes, measured on Wallpaper Engine's previews: as
             // wide as the particle times the system's scale taken whole (not stretched along
             // any one axis), across the way it goes and the way the eye looks — laid in the
@@ -1647,7 +1775,7 @@
             spots.forEach(function (spot, index) {
               var before = spots[Math.max(0, index - 1)], after = spots[Math.min(spots.length - 1, index + 1)];
               var along = [after[0] - before[0], after[1] - before[1], after[2] - before[2]];
-              var across = unit(cross([spot[0] - eye[0], spot[1] - eye[1], spot[2] - eye[2]], along));
+              var across = unit(cross(along, [spot[0] - eye[0], spot[1] - eye[1], spot[2] - eye[2]]));
               var v = 1 - spot[3];
               rows.push([[spot[0] - across[0] * half, spot[1] - across[1] * half, spot[2] - across[2] * half], 0, v],
                         [[spot[0] + across[0] * half, spot[1] + across[1] * half, spot[2] + across[2] * half], 1, v]);
@@ -1658,25 +1786,11 @@
             }
             return;
           }
-          var right, up;
-          if (system.trail) {
-            var speed = [particle.vx, particle.vy, particle.vz || 0];
-            var length = Math.hypot(speed[0], speed[1], speed[2]);
-            if (length < 1e-6) return;
-            right = unit(cross([here[0] - eyeHere[0], here[1] - eyeHere[1], here[2] - eyeHere[2]], speed));
-            var long = Math.max(system.trail.least, Math.min(system.trail.most, length * system.trail.by));
-            up = [speed[0] / length * long, speed[1] / length * long, speed[2] / length * long];
+          if (renderer.trail) {
+            if (!particle.vx && !particle.vy && !particle.vz) return;
+            stretchSprite(particle, renderer.trail, eyeHere, right, up);
           } else {
-            // Clockwise, as on a flat scene.
-            var c0 = Math.cos(particle.angle || 0), s0 = -Math.sin(particle.angle || 0);
-            // Flat is along the system's x and z — measured on Wallpaper Engine's video of
-            // Sonic AKIBA, whose speed lines are flat sprites that point at the far end of the
-            // street; upright keeps the system's y up.
-            var axisX = viewRight, axisY = viewUp;
-            if (system.orientation === 'fixed') { axisX = [1, 0, 0]; axisY = [0, 0, 1]; }
-            else if (system.orientation === 'upright') { axisY = [0, 1, 0]; axisX = unit([viewRight[0], 0, viewRight[2]]); }
-            right = [axisX[0] * c0 + axisY[0] * s0, axisX[1] * c0 + axisY[1] * s0, axisX[2] * c0 + axisY[2] * s0];
-            up = [axisY[0] * c0 - axisX[0] * s0, axisY[1] * c0 - axisX[1] * s0, axisY[2] * c0 - axisX[2] * s0];
+            turnSprite(particle, axes, right, up);
           }
           function at(u, v) {
             var a = size * (u - 0.5), b = size * (v - 0.5) * ratio;
@@ -1708,7 +1822,7 @@
         gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
         gl.viewport(0, 0, target.width, target.height);
         gl.useProgram(program.program);
-        gl.uniformMatrix4fv(slot('u_Matrix'), false, new Float32Array(system.tails ? viewProjection() : times4(viewProjection(), model)));
+        gl.uniformMatrix4fv(slot('u_Matrix'), false, new Float32Array(!renderer && system.tails ? viewProjection() : times4(viewProjection(), model)));
         gl.enable(gl.BLEND);
         if (system.additive) gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
         else gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -1729,8 +1843,8 @@
         gl.depthMask(true);
       }
 
-      system.draw = function () {
-        if (inDepth) return drawDeep();
+      function drawSprites(renderer) {
+        if (inDepth) return drawDeep(renderer);
         if (!particleProgram || !system.particles.length) return;
         var stands = placement();
         if (!stands.visible) return;
@@ -1745,11 +1859,13 @@
         var matrix = stands.matrix;
         var originX = matrix[12] - ctx.surface.left, originY = matrix[13] - ctx.surface.bottom;
         var middleX = ctx.surface.width / 2, middleY = ctx.surface.height / 2;
-        // Its own directions there: stretched, then turned.
-        var linear = [matrix[0], matrix[1], matrix[4], matrix[5]];
+        var back = m4invert(matrix);
         var deep = Math.sqrt(matrix[8] * matrix[8] + matrix[9] * matrix[9] + matrix[10] * matrix[10]);
         var see = system.alphaBy * stands.alpha;
         var data = system.data;
+        var right = [], up = [], trail = renderer.trail;
+        var eye = trail && localEye(back, [ctx.surface.left + middleX, ctx.surface.bottom + middleY, FLAT_EYE]);
+        var axes = !trail && spriteAxes(renderer, back, [1, 0, 0], [0, 1, 0]);
         var count = Math.min(system.particles.length, system.most);
         var layer = system.picture.layers[0];
         var frames = sheetFrames(system.picture);
@@ -1759,9 +1875,8 @@
                                         : (layer.height || 1) / Math.max(1, layer.width || 1);
         for (var i = 0; i < count; i++) {
           var particle = system.particles[i];
-          var localX = particle.x, localY = particle.y;
-          var x = originX + linear[0] * localX + linear[2] * localY;
-          var y = originY + linear[1] * localX + linear[3] * localY;
+          var x = originX + matrix[0] * particle.x + matrix[4] * particle.y + matrix[8] * particle.z;
+          var y = originY + matrix[1] * particle.x + matrix[5] * particle.y + matrix[9] * particle.z;
           var near = 1, unseen = false;
           if (system.perspective) {
             // What has passed the eye is not seen. Drawn at the eye instead, it was a broad
@@ -1773,19 +1888,11 @@
             y = middleY + (y - middleY) * near;
           }
           var at = i * FLOATS;
-          // A particle's own angle turns it clockwise, as Wallpaper Engine does (measured in its
-          // window: 0.5 leans a light shaft's top to the right, and a spin of −0.1 turns it
-          // the other way; 3598808038's shafts had leant twice as far as its own).
-          var turned = -particle.angle, long = 1;
-          if (system.trail) {
-            var speed = Math.sqrt(particle.vx * particle.vx + particle.vy * particle.vy);
-            long = Math.max(system.trail.least, Math.min(system.trail.most, speed * system.trail.by));
-            if (speed > 0.0001) turned = Math.atan2(particle.vy, particle.vx) - Math.PI / 2;
-          }
+          if (trail) stretchSprite(particle, trail, eye, right, up);
+          else turnSprite(particle, axes, right, up);
           data[at] = x;
           data[at + 1] = y;
           data[at + 2] = unseen ? 0 : particle.sizeNow * system.sizeBy * near * PARTICLE_SIDE;
-          data[at + 3] = turned;
           var shade = system.colorOf(particle, state);
           data[at + 4] = shade[0];
           data[at + 5] = shade[1];
@@ -1800,7 +1907,10 @@
           data[at + 9] = cell ? cell[1] : 0;
           data[at + 10] = cell ? cell[2] : 1;
           data[at + 11] = cell ? cell[3] : 1;
-          data[at + 12] = long * ratio;
+          data[at + 12] = matrix[0] * right[0] + matrix[4] * right[1] + matrix[8] * right[2];
+          data[at + 13] = matrix[1] * right[0] + matrix[5] * right[1] + matrix[9] * right[2];
+          data[at + 14] = (matrix[0] * up[0] + matrix[4] * up[1] + matrix[8] * up[2]) * ratio;
+          data[at + 15] = (matrix[1] * up[0] + matrix[5] * up[1] + matrix[9] * up[2]) * ratio;
         }
         var program = system.refracts ? refractProgram : particleProgram;
         // A uniform the compiler left out has no place; setting it at none does nothing.
@@ -1823,7 +1933,6 @@
         gl.uniform1i(slot('u_Texture'), 0);
         gl.uniform1i(slot('u_Channels'), CHANNELS[system.picture.channels] || 0);
         gl.uniform1f(slot('u_Bright'), system.bright);
-        gl.uniformMatrix2fv(slot('u_Linear'), false, new Float32Array(linear));
         gl.uniform2f(slot('u_Scene'), ctx.surface.width, ctx.surface.height);
         if (system.refracts) {
           gl.activeTexture(gl.TEXTURE1);
@@ -1848,9 +1957,27 @@
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(0, count * FLOATS));
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
         gl.bindVertexArray(null);
-      };
+      }
+
+      if (!renderers.length) renderers.push({ orientation: 'screen' });
+      system.draw = function () { renderers.forEach(drawSprites); };
 
       if (system.rope && ropeProgram) {
+        // A continuously emitted rope has one partial segment at each end.
+        // Once full, move the texture with the emission clock so it stays put
+        // while particles enter and leave. Bursts and short ropes span the strip.
+        function ropeUV(count) {
+          var emitter = system.emitters[0];
+          if (system.emitters.length === 1 && system.instances.length === 1 &&
+              !emitter.hears && !emitter.periodic && !emitter.lasts && system.emitting !== false) {
+            var cycle = system.instances[0].emitters[0];
+            var expected = emitter.rate * system.countBy * system.meanLife * system.lifeBy;
+            if (cycle && expected >= 3 && count >= Math.floor(expected)) {
+              return { span: expected - 2, offset: 1 - cycle.owed };
+            }
+          }
+          return { span: count - 1, offset: 0 };
+        }
         // Two points to a particle, one at each edge of the band, with its color.
         var band = new Float32Array(system.most * 16);
         var bandBuffer = gl.createBuffer();
@@ -1889,29 +2016,28 @@
           }
           // Each point of the band: where it is, how large, its color and how see-through.
           var points = [];
-          function pointOf(spot, each) {
+          var uv = ropeUV(count);
+          function pointOf(spot, each, index) {
             var shade = system.colorOf(each, state);
-            return { spot: spot, size: each.sizeNow, shade: [shade[0], shade[1], shade[2]],
+            return { spot: spot, v: (count - 1 - index - uv.offset) / uv.span,
+                     size: each.sizeNow, shade: [shade[0], shade[1], shade[2]],
                      alpha: Math.max(0, each.alphaNow * see) };
           }
           for (i = 0; i < count; i++) {
-            var here = pointOf(spots[i], system.particles[i]);
+            var here = pointOf(spots[i], system.particles[i], i);
             points.push(here);
             if (i === count - 1 || !between) continue;
             // Between two particles the band follows Wallpaper Engine's curve: a cubic one from
             // the first to the second, pulled the way the rope comes in and goes on, the points
             // spaced closer at its ends.
-            var there = pointOf(spots[i + 1], system.particles[i + 1]);
+            var there = pointOf(spots[i + 1], system.particles[i + 1], i + 1);
             var start = spots[i], end = spots[i + 1];
             var before = spots[Math.max(0, i - 1)], after = spots[Math.min(count - 1, i + 2)];
-            var pull0 = [start[0] + 0.15 * (end[0] - before[0]), start[1] + 0.15 * (end[1] - before[1])];
-            var pull1 = [end[0] + 0.15 * (start[0] - after[0]), end[1] + 0.15 * (start[1] - after[1])];
             for (var step = 1; step <= between; step++) {
-              var s = smooth01(0, 1, step / (between + 1)), o = 1 - s;
-              var b0 = o * o * o, b1 = 3 * s * o * o, b2 = 3 * s * s * o, b3 = s * s * s;
+              var s = smooth01(0, 1, step / (between + 1));
               points.push({
-                spot: [b0 * start[0] + b1 * pull0[0] + b2 * pull1[0] + b3 * end[0], b0 * start[1] + b1 * pull0[1] + b2 * pull1[1] + b3 * end[1]],
-                size: mix(here.size, there.size, s),
+                spot: curvePoint(before, start, end, after, s, 2),
+                v: mix(here.v, there.v, s), size: mix(here.size, there.size, s),
                 shade: [mix(here.shade[0], there.shade[0], s), mix(here.shade[1], there.shade[1], s), mix(here.shade[2], there.shade[2], s)],
                 alpha: mix(here.alpha, there.alpha, s)
               });
@@ -1928,7 +2054,7 @@
             var previous = placed[Math.max(0, i - 1)], next = placed[Math.min(count - 1, i + 1)];
             var dx = next[0] - previous[0], dy = next[1] - previous[1];
             // As wide as the particle is large, in the scene's own units whatever the system's
-            // scale, and turned across its way to an eye ROPE_EYE in front of the scene's middle:
+            // scale, and turned across its way to an eye FLAT_EYE in front of the scene's middle:
             // away from the middle the band leans from the eye and shows narrower. Measured in
             // Wallpaper Engine's window: a rope of 120 is 120 wide at the middle at any scale
             // from 0.5 to 2, 0.79 of that 1580 to the side and 0.91 of it 920 above, on scenes
@@ -1936,17 +2062,15 @@
             // Where the band does not go on, it has no width: a rope lying in one spot is not
             // seen.
             var toEyeX = ctx.sceneWidth / 2 - here[0], toEyeY = ctx.sceneHeight / 2 - here[1];
-            var rightX = dy * ROPE_EYE, rightY = -dx * ROPE_EYE, rightZ = dx * toEyeY - dy * toEyeX;
+            var rightX = dy * FLAT_EYE, rightY = -dx * FLAT_EYE, rightZ = dx * toEyeY - dy * toEyeX;
             var reach = Math.sqrt(rightX * rightX + rightY * rightY + rightZ * rightZ);
             var half = reach > 1e-6 ? point.size * system.sizeBy / 2 / reach : 0;
             for (var side = 0; side < 2; side++) {
               var at = (i * 2 + side) * 8, turn = side ? 1 : -1;
               band[at] = here[0] - ctx.surface.left - rightX * half * turn;
               band[at + 1] = here[1] - ctx.surface.bottom - rightY * half * turn;
-              band[at + 2] = side;
-              // Along the band the picture runs once from end to end, so it fades at both
-              // ends where its picture does.
-              band[at + 3] = count > 1 ? 1 - i / (count - 1) : 0.5;
+              band[at + 2] = 1 - side;
+              band[at + 3] = point.v;
               band[at + 4] = point.shade[0];
               band[at + 5] = point.shade[1];
               band[at + 6] = point.shade[2];

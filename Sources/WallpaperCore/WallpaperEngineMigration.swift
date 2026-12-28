@@ -10,7 +10,10 @@ extension WallpaperEngineDocument {
         if let parallax = changes.parallax { self[general: "cameraparallax"] = (self[general: "cameraparallax"] ?? .null).replacingPlain(with: .bool(parallax)) }
         if let amount = changes.parallaxAmount { self[general: "cameraparallaxamount"] = .number(amount) }
         if let bloom = changes.bloom { self[general: "bloom"] = (self[general: "bloom"] ?? .null).replacingPlain(with: .bool(bloom)) }
-        if let strength = changes.bloomStrength { self[general: "bloomstrength"] = .number(strength) }
+        if let strength = changes.bloomStrength {
+            let key = self[general: "hdr"]?.plain.boolValue == true ? "bloomhdrstrength" : "bloomstrength"
+            self[general: key] = (self[general: key] ?? .null).replacingPlain(with: .number(strength))
+        }
         for change in changes.objects {
             update(change.id) { object in
                 if let visible = change.isVisible { set("visible", .bool(visible), in: &object) }

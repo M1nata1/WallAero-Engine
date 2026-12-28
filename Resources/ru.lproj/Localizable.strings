@@ -271,6 +271,9 @@
 "Parallax" = "Параллакс";
 "Parallax Amount" = "Сила параллакса";
 "Bloom" = "Свечение";
+"Feather" = "Мягкость порога";
+"Scatter" = "Рассеивание";
+"Iterations" = "Число проходов";
 "Bloom Strength" = "Сила свечения";
 
 /* Effects Wallpaper Engine comes with, by the names it gives them */

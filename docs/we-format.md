@@ -52,6 +52,7 @@ Last surveyed: 2026-11-19; completed 2026-11-20 on `WallAero-Engine-v-4.1`.
 | 21 | Audio response, pointer, parallax, camera paths, fog | — | `hearing.js`, `mouse.js`, `pointer-moves.js`, `camera.js`, `models.js` | Player | Player |
 | 22 | Particle emission, control points, initializers, operators and children | reads the shared defaults for the inspector | `particles.js`, `noise.js` | Player | Player |
 | 23 | Click propagation through solid layers | — | `pictures.js`, `scene-scripts.js` | Player | Player |
+| 24 | HDR and bloom | reads and edits the scene's HDR and standard bloom values separately | `targets.js`, `size.js`, `glow.js`, `drawing.js` | Player | Player |
 
 ### Checking scene playback and export
 
@@ -61,6 +62,93 @@ source and no GPU. The reference values in `particles.test.js` come from Wallpap
 different ages, measured using rotation at one radian per second. The shader sees half the
 size specified by `sizerandom`. Both remap operators use this smaller unit. Age-based
 operators read the age before the step and the shader sees the updated position.
+
+For position oscillation, replay the recorded frame intervals in chronological order.
+The oscillator begins one birth frame before time zero. Its frequency follows the speed
+override. On frames longer than 25 ms, drag, turbulence, attraction and both vortices
+use `0.025 * (40 * seconds)^0.3` before the rate override. Gravity and elapsed time use
+the full frame. Turbulence samples one phase displacement per particle in the range
+from zero to `max(0, phasemax - phasemin)`. The two-point distance operator clamps
+the projection along the segment and preserves displacement perpendicular to it.
+
+To check sprite orientation, use a 256 × 256 texture with red increasing to the
+right, green increasing downwards and blue at 255. Set the lifetime long enough to
+keep a single burst alive. For a size of 272, the unrotated square covers 136 × 136
+pixels at 1:1. Rotating by one radian around X gives 136 × 74, and rotating around
+Y gives 74 × 136. Rotation around all three axes applies Z, X, then Y in local
+coordinates. The two projected texture directions also distinguish a reversed
+sprite from one that merely shrank.
+
+The sprite renderer's first flag compensates for layer roll. A fixed sprite uses
+its axis as the plane normal. An upright sprite without this flag keeps the given
+direction as its up vector. The flat and perspective renderers share the same
+local basis and angular motion. A system with both `sprite` and `spritetrail`
+draws them in file order using the same particles. To expose both draws, use a
+trail shorter than the sprite and compare both orders. For a flat scene, a trail
+moving along Z as well as X or Y matches a camera 2000 units in front of the centre.
+
+For a rope, use a texture with red increasing across its width and green along its
+length. With a velocity of 500 units per second, a two-second lifetime and emission
+rates of 2, 2.5, 3.25, 5, 10 and 20, the green ramp covers approximately 500, 600,
+692, 800, 900 and 950 units. A continuous emitter offsets the ramp by its fractional
+emission interval. While the rope fills, it spans the available particles. Interpolate
+the texture coordinates with the same smooth step as the curve between particles.
+
+For `ropetrail`, the renderer keeps a separate history per particle in 2D and 3D.
+In the Windows reference a one-second trail with no `segments` setting matched four
+segments. Samples start at birth and advance at most once per frame. The head moves
+between samples. Its fractional interval scrolls the texture once the history fills.
+The player limits extra subdivisions on dense systems to bound the generated geometry.
+The tests capture the actual buffers passed to the flat and perspective shaders.
+
+The layer transform tests use values printed by a SceneScript text layer in the
+Windows player. An `init` return value is visible to subsequent scripts before
+the first update. Layer angles are degrees, while `rotateObjectSpace` takes radians.
+`lookAt` points the local positive Z axis at a position in the parent's coordinates.
+`lookAtYaw` projects that direction onto the plane perpendicular to the up vector.
+`setParent` with adjustment preserves the pose by decomposing the new local matrix.
+This representation cannot preserve arbitrary shear under nonuniform scale.
+
+Scripts can create shared triangle meshes with `thisScene.createModelData`. The direct
+handle and the `model` field of a layer configuration both reference the same buffers.
+An unspecified model origin is zero, including in a 2D scene. The `angles` field of a
+creation configuration is in radians. `applyData` retains the buffer layout and
+`replaceData` can replace or remove shapes outside `update`. Destroying a model defers
+buffer deletion until its last layer is removed. The standard model path reads position,
+normal and UV. Signed tangents and vertex colors contribute to the stride. Custom
+shaders that need these extra inputs are still unsupported. The optional bounding
+box is used for model bounds. The Metal playback test renders a shared mesh and
+checks pixels after updating vertices and destroying one layer.
+
+Some projects read settings through `wallpaperPluginProps` or `wallpaperPpluginProps`.
+Both read the current values as SceneScript sees them. A Workshop ID followed by a
+JSON fragment containing slider declarations can occupy a script field. The player
+keeps the saved layer value, exposes the declarations in the editor and reports their
+count in `propertyBlocks`, a subset of the fields counted in `scripts`. Other syntax
+errors still reach the editor.
+
+For HDR bloom, compare against the Ultra post-processing preset in Wallpaper Engine.
+The ordinary preset on the Windows test machine ignored changes to the HDR controls.
+Render two overlapping additive layers with gray steps, a white rectangle and a colored
+rectangle. The peak of a white overlap is 2 before bloom. A threshold of 1 should
+produce a halo even though the final picture is limited to SDR. With half-float color
+attachments available, the player uses RGBA16F for intermediate color, keeping masks
+in RGBA8. Otherwise it uses the standard bloom controls. This does not enable EDR output.
+
+The first reduction extracts the part above the threshold with a soft transition of
+half-width `threshold * feather`. From the measured brightness of uniform fields,
+level `i` (zero-based) contributes `strength * scatter^i / (1 + scatter^(N-2))`
+for `N` reductions, starting at two. Filter offsets approximate the measured spread.
+One iteration on the Windows reference produced sRGB conversion without a halo.
+Metal playback tests check both cases and a tinted soft threshold. Leaving a cleared
+framebuffer before drawing any geometry must still make the clear visible to the next
+pass, otherwise bloom samples a stale texture.
+
+Metal uses the scene's own fonts first. A missing `fonts/<file>` can come from the
+app's fonts, an absolute directory named by `WALLAERO_WE_FONTS`, a Wallpaper Engine
+installation next to the checkout for local builds, or the default Steam library.
+Only files in the top level of each font folder are indexed. These additional fonts
+stay on the machine. Each player keeps its own mapping from canvas names to faces.
 
 For the reverse direction, run `WALLAERO_EFFECT_DEMO="$PWD/.build/we-effects" swift test --filter WallpaperEngineEffectDemo`.
 The test recreates that directory. Open the resulting `project/project.json` in Wallpaper

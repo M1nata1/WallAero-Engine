@@ -3211,6 +3211,21 @@ final class SteamWorkshopPreviewsTests: XCTestCase {
         XCTAssertNil(document.rawValue(of: target)?["scriptproperties"])
     }
 
+    func testMigratingBloomStrengthPreservesHDRBindingAndSeparateSDRValue() {
+        var document = scriptDocument(.string("0 0 0"), general: [
+            "hdr": .bool(true), "bloomstrength": .number(1),
+            "bloomhdrstrength": .object(["value": .number(2), "user": .string("light")])
+        ])
+        document.apply(.init(bloomStrength: 3))
+        XCTAssertEqual(document[general: "bloomhdrstrength"]?.plain.numberValue, 3)
+        XCTAssertEqual(document[general: "bloomhdrstrength"]?["user"], .string("light"))
+        XCTAssertEqual(document[general: "bloomstrength"]?.numberValue, 1)
+        document[general: "hdr"] = .bool(false)
+        document.apply(.init(bloomStrength: 0.5))
+        XCTAssertEqual(document[general: "bloomstrength"]?.numberValue, 0.5)
+        XCTAssertEqual(document[general: "bloomhdrstrength"]?.plain.numberValue, 3)
+    }
+
     func testScriptOfAnEffectValueAndOfTheScene() {
         var document = scriptDocument(.string("0 0 0"), general: ["bloomstrength": .number(2)])
         let effect = WallpaperEngineScriptTarget.effect(object: 5, index: 0, pass: 0, name: "alpha")

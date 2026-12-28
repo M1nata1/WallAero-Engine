@@ -112,6 +112,9 @@ final class WallpaperEngineReadCheck: XCTestCase {
 final class WallpaperEngineDefaultsTests: XCTestCase {
     func testTheAppReadsThePlayersOwnTable() {
         XCTAssertEqual(WallpaperEngineDefaults.particle("operator", "turbulence", "speedmax")?.numberValue, 1000)
+        XCTAssertEqual(WallpaperEngineDefaults.particle("operator", "turbulence", "phasemax")?.numberValue, 0)
+        XCTAssertEqual(WallpaperEngineDefaults.particle("operator", "maintaindistancetocontrolpoint", "distance")?.numberValue, 200)
+        XCTAssertEqual(WallpaperEngineDefaults.particle("operator", "maintaindistancetocontrolpoint", "variablestrength")?.numberValue, 0)
         XCTAssertEqual(WallpaperEngineDefaults.particle("operator", "turbulence", "starttime")?.numberValue, 0, "what all operators take")
         XCTAssertEqual(WallpaperEngineDefaults.particle("initializer", "sizerandom", "min")?.numberValue, 5)
         XCTAssertEqual(WallpaperEngineDefaults.particle("operator", "vortex_v2", "distanceinner")?.numberValue, 500)

@@ -693,6 +693,7 @@
       }
       // Where a point of the model is now, in the model's own space: the bone it hangs on as
       // the animation has it, then the point's own place on that bone.
+      thing.attachmentNames = (mesh.attachments || []).map(function (point) { return point.name; });
       thing.attachmentMatrix = function (name) {
         var point = (mesh.attachments || []).filter(function (each) { return each.name === name; })[0];
         if (!point) return null;
@@ -844,6 +845,8 @@
     }
 
     function buildModel(object, thing) {
+      var custom = ctx.scriptModels.get(object.model);
+      if (custom) return drawModelParts(thing, [], custom);
       var name = String(plain(object.model) || '');
       var mesh = puppets[key(name)];
       if (mesh && mesh.skinned && mesh.skinned.length) return buildSkinned(mesh, object, thing);
@@ -896,21 +899,48 @@
         }
       });
       thing.bounds = { middle: middle, radius: radius };
+      return drawModelParts(thing, parts);
+    }
+
+    function drawModelParts(thing, parts, custom) {
+      function drawPart(part) {
+        gl.bindVertexArray(part.shape);
+        if (part.counted !== undefined) gl.drawElements(gl.TRIANGLES, part.length, part.counted, 0);
+        else gl.drawArrays(gl.TRIANGLES, 0, part.count);
+      }
+      function translucent(part) { return part.blending === 'additive' || part.blending === 'translucent'; }
+      var showsThrough, hides;
+      function refreshParts(rebuild) {
+        if (custom) {
+          thing.bounds = custom.bounds;
+          if (!rebuild) return;
+          parts = custom.parts.map(function (part, i) {
+            var look = partLook(part.material, thing, i);
+            return Object.assign({ shape: part.shape, count: part.count, length: part.length, counted: part.counted }, look);
+          });
+        }
+        showsThrough = parts.some(translucent);
+        hides = parts.some(function (part) { return !translucent(part); });
+      }
+      refreshParts(true);
+      if (custom) {
+        custom.users.add(refreshParts);
+        thing.releaseModel = function () {
+          custom.users.delete(refreshParts);
+          custom.dispose();
+        };
+      }
       thing.drawShadow = function (matrix, at) {
         gl.uniformMatrix4fv(at('u_Model'), false, new Float32Array(matrix));
         gl.uniform1i(at('u_Skinned'), 0);
         gl.disable(gl.CULL_FACE);
         parts.forEach(function (part) {
           if (part.blending === 'additive' || !part.writes) return;
-          gl.bindVertexArray(part.shape);
-          gl.drawElements(gl.TRIANGLES, part.length, part.counted, 0);
+          drawPart(part);
         });
       };
       var white = null;
       thing.isModel = true;
-      // Which of the two passes of a scene in three dimensions it has parts for.
-      var showsThrough = parts.some(function (part) { return part.blending === 'additive' || part.blending === 'translucent'; });
-      var hides = parts.some(function (part) { return part.blending !== 'additive' && part.blending !== 'translucent'; });
       thing.draw = function (pass) {
         if (inDepth && !(pass === 'through' ? showsThrough : hides)) return;
         var stands = standing(thing);
@@ -930,7 +960,7 @@
         gl.uniformMatrix3fv(at('u_NormalMatrix'), false, new Float32Array(new Mat4(model).normalMatrix().m));
         useShadows(at, 3);
         useFog(at);
-        var tint = thing.state.color || [1, 1, 1];
+        var tint = custom ? [1, 1, 1] : thing.state.color || [1, 1, 1];
         gl.uniform4f(at('u_Tint'), tint[0], tint[1], tint[2], stands.alpha);
         var ambient = numbers(plain(general.ambientcolor), 3, defaults.general.ambientcolor), sky = numbers(plain(general.skylightcolor), 3, defaults.general.skylightcolor);
         gl.uniform3f(at('u_Ambient'), ambient[0], ambient[1], ambient[2]);
@@ -955,7 +985,7 @@
         gl.uniform1i(at('u_Texture'), 0);
         parts.forEach(function (part) {
           // In a scene in three dimensions, the parts that show through are drawn on the second pass.
-          var through = part.blending === 'additive' || part.blending === 'translucent';
+          var through = translucent(part);
           if (inDepth && through !== (pass === 'through')) return;
           gl.uniform1f(at('u_Metallic'), part.metallic);
           gl.uniform1i(at('u_Lit'), part.lit ? 1 : 0); gl.uniform1i(at('u_Classic'), part.classic ? 1 : 0); gl.uniform1f(at('u_HalfLambert'), part.halfLambert || 0);
@@ -976,8 +1006,7 @@
           if (part.culls) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
           if (part.blending === 'additive') gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
           else gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-          gl.bindVertexArray(part.shape);
-          gl.drawElements(gl.TRIANGLES, part.length, part.counted, 0);
+          drawPart(part);
         });
         gl.bindVertexArray(null);
         gl.disable(gl.DEPTH_TEST);

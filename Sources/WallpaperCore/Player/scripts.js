@@ -73,7 +73,35 @@
   }
   var SCRIPT_GLOBAL = Object.create(null);
   var SCRIPTS_SHARE_GLOBAL = false;
+  // Some Workshop assets put a project.json "properties" member after the asset ID
+  // in a script slot. Read the declarations as data. They supply no update function
+  // and their slider defaults must not replace the value saved on the layer.
+  function workshopSliders(source) {
+    if (typeof source !== 'string' || source.indexOf('"properties"') < 0) return null;
+    var match = /^\s*(?:\/\/[^\r\n]*[\r\n]\s*)*export\s+(?:let|const|var)\s+__workshopId\s*=\s*(['"])\d+\1\s*;\s*("properties"\s*:\s*\{[\s\S]*\})\s*;?\s*$/.exec(source);
+    if (!match) return null;
+    var data;
+    try { data = JSON.parse('{' + match[2] + '}'); } catch (error) { return null; }
+    if (Object.keys(data).length !== 1) return null;
+    var names = Object.keys(data.properties);
+    if (!names.length || !names.every(function (name) {
+      var item = data.properties[name];
+      return name && item && item.type === 'slider' && Number.isFinite(item.value);
+    })) return null;
+    return names.map(function (name) {
+      var item = data.properties[name];
+      return { name: name, label: item.text || name, value: item.value, min: item.min, max: item.max, kind: 'slider' };
+    });
+  }
+
   function compileScript(source, names, values, own) {
+    var sliders = workshopSliders(source);
+    if (sliders) {
+      var make = values[names.indexOf('createScriptProperties')] || scriptSettings();
+      var builder = make();
+      sliders.forEach(function (slider) { builder.addSlider(slider); });
+      return { propertyBlock: true, scriptProperties: builder.finish() };
+    }
     return Function.apply(null, names.concat(['__modules', 'globalThis'], KEPT_AWAY, [scriptBody(source)]))
       .apply(null, values.concat([MODULES, own || SCRIPT_GLOBAL]));
   }
@@ -86,6 +114,7 @@
 
   // For the editor: whether a script can be read at all, without running any of it.
   function checkScript(source) {
+    if (workshopSliders(source)) return null;
     try {
       Function.apply(null, ['__modules', 'globalThis'].concat(KEPT_AWAY, [scriptBody(source)]));
       return null;

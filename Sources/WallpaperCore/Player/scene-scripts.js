@@ -4,6 +4,7 @@
     // --- Scripts ------------------------------------------------------------
 
     var scale180 = 180 / Math.PI;
+    ctx.scriptModels = new WeakMap();
 
     // A value as a script takes it, and back.
     function toScript(script, value) {
@@ -29,6 +30,8 @@
     function call(script, name, argument, second) {
       var wanted = script.made && script.made[name];
       if (!wanted || script.failures > 3) return undefined;
+      var wasUpdating = ctx.updatingScript;
+      if (name === 'update') ctx.updatingScript = true;
       try {
         return wanted(argument, second);
       } catch (error) {
@@ -36,6 +39,8 @@
         note('a script of “' + (script.owner ? script.owner.name : 'the scene') + '” fails: ' + error.message);
         ctx.scriptErrors[script.said.script] = { message: error.message, line: scriptLine(error), during: name };
         return undefined;
+      } finally {
+        ctx.updatingScript = wasUpdating;
       }
     }
 
@@ -48,22 +53,34 @@
         try {
           script.made = compileScript(script.said.script,
             ['engine', 'thisScene', 'thisLayer', 'thisObject', 'input', 'shared', 'console', 'localStorage', 'renderContext',
-             'createScriptProperties', 'Vec2', 'Vec3', 'Vec4', 'Mat3', 'Mat4',
+             'wallpaperPluginProps', 'wallpaperPpluginProps',
+             'createScriptProperties', 'Vec2', 'Vec3', 'Vec4', 'Mat3', 'Mat4', 'IModelData',
              'MediaPlaybackEvent', 'MediaPropertiesEvent', 'MediaThumbnailEvent', 'MediaStatusEvent', 'MediaTimelineEvent'],
             [engineObject, sceneObject, layerObject(script.owner),
              script.animationLayer ? script.animationLayer() :
                (script.subject && script.owner ? effectObject(script.owner, script.subject) : layerObject(script.owner)),
              inputObject, shared, consoleObject, storageObject, lenient({}),
-             scriptSettings(script.said.scriptproperties), Vec2, Vec3, Vec4, Mat3, Mat4,
+             pluginProperties, pluginProperties,
+             scriptSettings(script.said.scriptproperties), Vec2, Vec3, Vec4, Mat3, Mat4, IModelData,
              MEDIA_PLAYBACK, lenient({}), lenient({}), lenient({}), lenient({})]);
         } catch (error) {
           note('a script of “' + (script.owner ? script.owner.name : 'the scene') + '” cannot be read: ' + error.message);
           ctx.scriptErrors[script.said.script] = { message: error.message, line: scriptLine(error) };
         }
-        if (script.made) {
+        if (script.made && !script.made.propertyBlock) {
           var first = call(script, 'init', toScript(script, current));
           script.quiet = first === undefined;
           current = fromScript(script, first, current);
+          // The first refresh reads the layer state, and skips init-only properties.
+          // Publish the returned value before other scripts inspect this layer.
+          var owner = script.owner;
+          if (first != null && owner && owner.lives) {
+            var field = Object.keys(owner.lives).find(function (name) { return owner.lives[name] === script.value; });
+            if (field !== undefined) {
+              owner.state[field] = current;
+              ctx.dirty = true;
+            }
+          }
           call(script, 'applyUserProperties', engineObject.userProperties);
         }
       }
@@ -102,6 +119,16 @@
       if (typeof value === 'string' && /^\s*-?[\d.]+(\s+-?[\d.]+){2}\s*$/.test(value)) return new Vec3(value);
       return value;
     }
+
+    // Workshop scripts also read wallpaper settings through wallpaperPluginProps
+    // (occasionally spelled wallpaperPpluginProps). Keep saved references live
+    // across settings changes without exposing the player's writable dictionary.
+    var pluginProperties = new Proxy(Object.create(null), {
+      get: function (_, name) {
+        if (Object.prototype.hasOwnProperty.call(properties, name)) return forScripts(properties[name]);
+      },
+      set: function () { return false; }
+    });
 
     var engineObject = lenient({
       AUDIO_RESOLUTION_16: 16, AUDIO_RESOLUTION_32: 32, AUDIO_RESOLUTION_64: 64,
@@ -289,11 +316,64 @@
       object.getChildren = function () {
         return things.filter(function (each) { return each.parent !== undefined && String(each.parent) === String(thing.id); }).map(layerObject);
       };
-      // Hung on another layer, or on none: what it is placed from changes, not where it is said to be.
-      object.setParent = function (wanted) {
-        var parent = wanted === null || wanted === undefined ? null : find(wanted);
-        if (parent === thing) return false;
-        thing.parent = parent ? parent.id : undefined;
+      // Unlike the angles property, rotateObjectSpace takes its increment in radians.
+      object.rotateObjectSpace = function (angles) {
+        var delta = Mat4.fromEuler(new Vec3(angles).multiply(scale180));
+        object.angles = Mat4.fromEuler(object.angles).multiply(delta).extractEuler();
+      };
+      function face(center, up, yaw) {
+        // Both positions are local to the parent. The front of a layer is its positive Z axis.
+        var forward = new Vec3(center).subtract(object.origin);
+        var vertical = up ? new Vec3(up).normalize() : new Vec3(0, 1, 0);
+        var right = vertical.cross(forward);
+        if (right.lengthSqr() < 1e-16) return;
+        right = right.normalize();
+        forward = yaw ? right.cross(vertical) : forward.normalize();
+        object.angles = Mat4.fromBasis(right, forward.cross(right), forward).extractEuler();
+      }
+      object.lookAt = function (center, up) { face(center, up, false); };
+      object.lookAtYaw = function (center, up) { face(center, up, true); };
+      object.setParent = function (wanted, point, adjust) {
+        var detach = wanted === null || wanted === undefined;
+        var parent = detach ? null : find(wanted);
+        if (!detach && !parent) return false;
+        var seen = new Set([thing]);
+        for (var up = parent; up; up = up.parent !== undefined && ctx.byId[String(up.parent)]) {
+          if (seen.has(up)) return false;
+          seen.add(up);
+        }
+        if (typeof point === 'boolean') { adjust = point; point = undefined; }
+        if (parent && typeof point === 'number') {
+          point = attachmentNames(parent)[point];
+          if (point === undefined) return false;
+        }
+        var id = parent ? parent.id : undefined;
+        var name = parent && typeof point === 'string' ? point : '';
+        if (adjust) {
+          // Ask the renderer for the new frame with an identity local pose. This includes
+          // animated attachment points and the camera offset when detaching to the root.
+          var frame = Object.create(thing);
+          frame.parent = id;
+          frame.scriptAttachment = name;
+          frame.state = Object.assign({}, thing.state, { origin: [0, 0, 0], angles: [0, 0, 0], scale: [1, 1, 1] });
+          var base = new Mat4(standing(frame, true).matrix);
+          if (!base.determinant()) return false;
+          var local = base.inverse().multiply(object.getTransformMatrix()).decompose();
+          object.origin = local.translation;
+          object.angles = local.rotation;
+          object.scale = local.scale;
+        }
+        if (thing.parent !== id) {
+          thing.parent = id;
+          // Descendants can change their compositing layer too. Keep scene draw order.
+          objects.forEach(function (each) {
+            if (each.holds) each.held.length = 0;
+            each.heldBy = undefined;
+          });
+          objects.forEach(ctx.settleIn);
+        }
+        thing.scriptAttachment = name;
+        ctx.dirty = true;
         changed();
         return true;
       };
@@ -447,14 +527,18 @@
       object.getBlendShapeWeight = function () { return 0; };
       object.setBlendShapeWeight = function () {};
       // The points of a picture that bends that other objects hang on.
-      function attachment(wanted) {
-        if (!thing.puppet || !thing.puppet.attachment) return null;
-        return thing.puppet.attachment(typeof wanted === 'number' ? (thing.puppet.attachmentNames || [])[wanted] : wanted);
+      function attachmentNames(layer) {
+        return layer.attachmentNames || (layer.puppet && layer.puppet.attachmentNames) || [];
       }
-      object.getAttachmentIndex = function (name) { return thing.puppet && thing.puppet.attachmentNames ? thing.puppet.attachmentNames.indexOf(name) : -1; };
-      object.getAttachmentOrigin = function (wanted) { var at = attachment(wanted); return new Vec3(at ? at[4] : 0, at ? at[5] : 0, 0); };
-      object.getAttachmentAngles = function (wanted) { var at = attachment(wanted); return new Vec3(0, 0, at ? Math.atan2(at[1], at[0]) * scale180 : 0); };
-      object.getAttachmentMatrix = function (wanted) { var at = attachment(wanted); return at ? toMat4(at) : new Mat4(); };
+      object.getAttachmentIndex = function (name) { return attachmentNames(thing).indexOf(name); };
+      object.getAttachmentMatrix = function (wanted) {
+        var name = typeof wanted === 'number' ? attachmentNames(thing)[wanted] : wanted;
+        if (thing.attachmentMatrix) return new Mat4(thing.attachmentMatrix(name));
+        var at = thing.puppet && thing.puppet.attachment && thing.puppet.attachment(name);
+        return at ? toMat4(at) : new Mat4();
+      };
+      object.getAttachmentOrigin = function (wanted) { return object.getAttachmentMatrix(wanted).translation(); };
+      object.getAttachmentAngles = function (wanted) { return object.getAttachmentMatrix(wanted).extractEuler(); };
       // Where the object is on the scene, as a matrix.
       object.getTransformMatrix = function () { return new Mat4(standing(thing, true).matrix); };
       object.getVideoTexture = function () { return videoObject(thing); };
@@ -650,11 +734,20 @@
       getLayerIndex: function (wanted) { return things.indexOf(find(wanted)); },
       // What the scene says of a layer, as it was before anything changed it.
       getInitialLayerConfig: function (wanted) { return find(wanted) ? find(wanted).said : null; },
+      createModelData: function (config) { return createModelData(ctx, config); },
+      destroyModelData: function (handle) {
+        var model = ctx.scriptModels.get(handle);
+        if (!model) return;
+        model.destroyed = true;
+        model.dispose();
+      },
       // A layer made while the scene plays, above the others: from the name of a picture's
       // model, or from what an object of a scene is described by.
       createLayer: function (config) {
         var said = {};
-        if (typeof config === 'string') {
+        if (ctx.scriptModels.has(config)) {
+          said.model = config;
+        } else if (typeof config === 'string') {
           said.image = config;
         } else {
           Object.keys(config || {}).forEach(function (name) {
@@ -663,6 +756,9 @@
             said[name] = value && typeof value === 'object' && typeof value.x === 'number' ? String(value) : value;
           });
         }
+        var custom = ctx.scriptModels.get(said.model);
+        if (custom && custom.destroyed) throw new Error('Cannot use destroyed model data');
+        if (custom && said.origin === undefined) said.origin = '0 0 0';
         // A script of a workshop item names its assets as the item has them, without where
         // Wallpaper Engine keeps the item's: `models/bar.json` for
         // `models/workshop/2652493753/bar.json` (3800075350's sixty-four bars).
@@ -678,6 +774,7 @@
           note('a layer a script makes cannot be made: ' + error.message);
           return lenient({});
         }
+        if (custom && !said.name) thing.name = '';
         ctx.settleIn(thing);
         changed();
         return layerObject(thing);
@@ -692,6 +789,7 @@
         if (thing.id !== undefined && ctx.byId[String(thing.id)] === thing) delete ctx.byId[String(thing.id)];
         ctx.scripts = ctx.scripts.filter(function (script) { return script.owner !== thing; });
         if (thing.sound) thing.sound.stop();
+        if (thing.releaseModel) thing.releaseModel();
         changed();
         return true;
       },

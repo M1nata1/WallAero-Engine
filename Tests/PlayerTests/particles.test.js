@@ -10,19 +10,19 @@ const vm = require('node:vm');
 const folder = path.join(__dirname, '../../Sources/WallpaperCore/Player');
 const page = { note: assert.fail, Math: Object.assign(Object.create(Math), { random: () => 0.5 }) };
 vm.createContext(page);
-for (const file of ['values.js', 'defaults.js', 'noise.js', 'placing.js', 'particles.js']) {
+for (const file of ['values.js', 'defaults.js', 'noise.js', 'builtin-pictures.js', 'script-math.js', 'placing.js', 'particles.js']) {
   vm.runInContext(fs.readFileSync(path.join(folder, file), 'utf8'), page, { filename: file });
 }
 const identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const burst = { name: 'boxrandom', instantaneous: 1, rate: 0, distancemax: 0 };
 const fixed = (name, value) => ({ name, min: value, max: value });
-function build(spec, instanceoverride = {}, files = {}) {
+function build(spec, instanceoverride = {}, files = {}, renderer = {}) {
   const scene = { emitter: [burst], ...spec };
   const ctx = {
     gl: new Proxy({}, { get: () => () => {} }), link: () => ({}), texture: () => ({}),
     json: file => file === 'root' ? scene : files[file], materialPass() {}, hearing() {},
     ...page.makePlacing({}), standing: () => ({ matrix: identity }),
-    isSet: value => value != null, sceneVersion: 5, general: {},
+    isSet: value => value != null, sceneVersion: 5, general: {}, ...renderer,
   };
   return page.makeParticles(ctx).buildParticles({ particle: 'root' }, { name: 'probe', said: { instanceoverride }, state: {}, lives: {} });
 }
@@ -227,4 +227,318 @@ test('delete on contact retires a particle and starts its death event', () => {
   system.step(0.02);
   assert.equal(system.particles.length, 0);
   assert.equal(system.children[0].particles.length, 1);
+});
+
+test('drag and particle forces shorten long frames before the instance rate is applied', () => {
+  // WE 2.8.42, captured at 16.461 and 40.09 ms, with a 3x rate in the first case.
+  for (const [dt, rate, impulse] of [[0.0164614, 3, 0.049384], [0.04009, 1, 0.02881]]) {
+    const system = build({ emitter: [{ ...burst, origin: '100 0 0' }], operator: [
+      { name: 'controlpointattract', scale: 200, threshold: 200 },
+      { name: 'vortex', speedinner: 100, speedouter: 100 },
+    ] }, { rate });
+    system.step(dt);
+    const p = system.particles[0];
+    close(p.age, dt * rate);
+    close(p.vx, -100 * impulse, 0.001);
+    close(p.vy, -100 * impulse, 0.001);
+    const drag = build({ initializer: [fixed('velocityrandom', '100 0 0')],
+      operator: [{ name: 'movement', drag: 1, gravity: 0 }] }, { rate });
+    drag.step(dt);
+    close(drag.particles[0].vx, 100 * (1 - impulse), 0.001);
+    close(drag.particles[0].x, 100 * dt * rate);
+  }
+});
+
+test('instance speed scales spin and forces, while vortex_v2 alone respects the blend window', () => {
+  for (const speed of [0, 0.5, 1, 2]) {
+    const system = build({ emitter: [{ ...burst, origin: '100 0 0' }],
+      initializer: [fixed('angularvelocityrandom', '0 0 3')], operator: [
+        { name: 'angularmovement', force: '0 0 10', drag: 0 },
+        { name: 'controlpointattract', scale: 200, threshold: 200 },
+        { name: 'vortex', speedinner: 100, blendinstart: 0.25, blendinend: 0.5 },
+        { name: 'vortex_v2', speedinner: 100, blendinstart: 0.25, blendinend: 0.5 },
+      ] }, { speed });
+    system.step(0.02);
+    const p = system.particles[0];
+    close(p.angle, 3.2 * speed * 0.02);
+    close(p.vx, -2 * speed);
+    close(p.vy, -2 * speed);
+  }
+});
+
+test('turbulence uses one fixed phase offset across axes and frames', () => {
+  for (const [low, high, width] of [[5, 6, 1], [2, 8, 6], [1, 1, 0], [2, 1, 0]]) {
+    const system = build({ operator: [{ name: 'turbulence', timescale: 0, speedmin: 1000,
+      phasemin: low, phasemax: high, mask: '1 0.5 -1' }] }, { speed: 2 });
+    system.step(0.04);
+    system.step(0.02);
+    const p = system.particles[0];
+    const u = width * 0.5 * 0.01;
+    close(p.vx, 2000 * (0.02878565 + 0.02) * page.particleNoise3(u, u, u), 0.001);
+    close(p.vy, p.vx / 2);
+    close(p.vz, -p.vx);
+  }
+});
+
+test('position oscillation keeps its birth offset across uneven frames and scales frequency with speed', () => {
+  const frames = [0.031676, 0.015320, 0.015201, 0.018357, 0.018034, 0.015322, 0.013995, 0.014358, 0.018253, 0.014342];
+  for (const speed of [0, 1, 2]) {
+    const system = build({ operator: [{ name: 'oscillateposition', mask: '1 0 0',
+      frequencymin: 3, frequencymax: 3, phasemin: 0, phasemax: 0, scalemin: 50, scalemax: 50 }] }, { speed });
+    for (const dt of frames) system.step(dt);
+    const p = system.particles[0];
+    close(p.x, 50 * (Math.sin((p.age - frames[0]) * 3 * speed) + Math.sin(frames[0] * 3 * speed)));
+    if (speed === 1) close(p.x, 25.567, 0.002);
+  }
+});
+
+test('sequence flag 2 tapers velocity already assigned at the time of initialization', () => {
+  const seq = { name: 'mapsequencebetweencontrolpoints', flags: 2, count: 5 };
+  const velocity = fixed('velocityrandom', '100 20 5');
+  for (const first of [true, false]) {
+    const system = build({ emitter: [{ ...burst, instantaneous: 5, origin: '0 50 0' }],
+      initializer: first ? [velocity, seq] : [seq, velocity],
+      controlpoint: [{ id: 0, offset: '-100 0 0' }, { id: 1, offset: '100 0 0' }] });
+    system.step(0.016);
+    assert.deepEqual(Array.from(system.particles, p => p.vx), first ? [0, 75, 100, 75, 0] : [100, 100, 100, 100, 100]);
+    close(system.particles[1].y, 50);
+    close(system.particles[1].vz, first ? 3.75 : 5);
+  }
+});
+
+test('distance limits clamp along the beam and preserve perpendicular scatter', () => {
+  for (const [end, origin, expected] of [
+    ['200 0 0', '250 50 0', [200, 50]], ['200 0 0', '-50 50 0', [0, 50]],
+    ['200 0 0', '100 50 0', [100, 50]], ['0 0 0', '100 50 0', [100, 50]],
+    ['100 100 0', '250 150 0', [150, 50]],
+  ]) {
+    const system = build({ emitter: [{ ...burst, origin }], controlpoint: [{ id: 1, offset: end }],
+      operator: [{ name: 'maintaindistancebetweencontrolpoints' }] });
+    system.step(0.016);
+    const p = system.particles[0];
+    close(p.x, expected[0]);
+    close(p.y, expected[1]);
+  }
+});
+
+test('distance to one point locks immediately unless a strength is specified', () => {
+  for (const [options, expected] of [[{}, 200], [{ distance: 50 }, 50], [{ variablestrength: 2 }, 104],
+    [{ variablestrength: -1 }, 100], [{ blendinstart: 0.2, blendinend: 0.5 }, 100]]) {
+    const system = build({ emitter: [{ ...burst, origin: '100 0 0' }],
+      operator: [{ name: 'maintaindistancetocontrolpoint', ...options }] });
+    system.step(0.02);
+    close(system.particles[0].x, expected);
+  }
+});
+
+test('turbulence matches WE velocity probes on a line, a plane and in space after uneven frames', () => {
+  // Each probe stayed at the same position while velocity accumulated over
+  // these seven frames. Positions and velocities are decoded from the shader.
+  const frames = [0.032190814, 0.014930953, 0.015611887, 0.031238079, 0.017371443, 0.029638027, 0.016781825];
+  for (const [origin, vx, vy, vz] of [
+    ['93.37252 0 0', -117.67269, 93.84616, 6.98393],
+    ['-172.89326 -250.26944 0', -13.33028, 28.59077, -64.22754],
+    ['-189.31344 -271.46117 36.5655', 75.83514, -6.11563, -33.18117],
+  ]) {
+    const system = build({ emitter: [{ ...burst, origin }], operator: [
+      { name: 'turbulence', speedmin: 1000, speedmax: 1000, mask: '1 1 1', timescale: 0 },
+    ] });
+    for (const dt of frames) system.step(dt);
+    const p = system.particles[0];
+    close(p.vx, vx, 0.02);
+    close(p.vy, vy, 0.02);
+    close(p.vz, vz, 0.02);
+  }
+});
+
+// Capture the triangle strip submitted to the GPU. A 256 x 256 texture with a
+// ramp in each channel exposes both coordinates in WE's rendered image.
+function ropeStrip(rate, subdivision) {
+  let strip;
+  const uniforms = new Proxy({}, { get: () => ({ location: 0 }) });
+  const gl = new Proxy({
+    bufferSubData(target, offset, data) { strip = data.slice(); },
+  }, { get: (obj, key) => obj[key] || (() => {}) });
+  const system = build({
+    emitter: [{ ...burst, instantaneous: 0, rate }], maxcount: 100, starttime: 0,
+    initializer: [fixed('lifetimerandom', 2), fixed('sizerandom', 80), fixed('velocityrandom', '500 0 0')],
+    operator: [{ name: 'movement', gravity: '0 0 0', drag: 0 }],
+    renderer: [{ name: 'rope', subdivision }],
+  }, {}, {}, {
+    gl, link: () => ({ uniforms }), CHANNELS: {}, texture: () => ({ layers: [{}] }),
+    sceneWidth: 1280, sceneHeight: 800, surface: { width: 1280, height: 800, left: 0, bottom: 0 },
+    standing: () => ({ matrix: identity, visible: true, alpha: 1 }),
+  });
+  system.state.color = [1, 1, 1];
+  return steps => {
+    for (let i = 0; i < steps; i++) system.step(1 / 64);
+    system.draw();
+    return strip;
+  };
+}
+
+test('rope UVs follow the emission clock after warmup and keep the same orientation as WE', () => {
+  const draw = ropeStrip(2, 0);
+  const growing = draw(104);
+  close(growing[3], 1);
+  close(growing[35], 0);
+  const full = draw(32);
+  assert.ok(full[1] > full[9]);
+  close(full[2], 1);
+  close(full[10], 0);
+  close(full[3], 1.125);
+  close(full[51], -0.375);
+  // The same world position keeps its V as another particle enters the band.
+  const zero = data => data[0] - data[3] * (data[0] - data[16]) / (data[3] - data[19]);
+  close(zero(draw(12)), zero(full));
+  close(zero(draw(20)), zero(full));
+});
+
+test('rope texture length matches the six WE ramps and subdivision follows the spline parameter', () => {
+  for (const [rate, width] of [[2, 500], [2.5, 600], [3.25, 692.31], [5, 800], [10, 900], [20, 950]]) {
+    const strip = ropeStrip(rate, 3)(152);
+    const segment = strip[3] - strip[67];
+    close(500 / rate / segment, width, 0.01);
+    close((strip[3] - strip[19]) / segment, 0.15625, 0.00001);
+  }
+});
+
+function drawTrail(inDepth, segments, subdivision) {
+  let strip;
+  const uniforms = new Proxy({}, { get: () => ({ location: 0 }) });
+  const gl = new Proxy({
+    bufferData(target, data) { if (data.length) strip = data.slice(); },
+  }, { get: (obj, key) => obj[key] || (() => {}) });
+  const system = build({
+    starttime: 0, initializer: [fixed('lifetimerandom', 4), fixed('sizerandom', 10), fixed('velocityrandom', '64 0 0')],
+    operator: [{ name: 'movement', gravity: '0 0 0', drag: 0 }],
+    renderer: [{ name: 'ropetrail', length: 1, segments, subdivision }],
+  }, {}, {}, {
+    gl, inDepth, link: () => ({ uniforms }), CHANNELS: {}, texture: () => ({ layers: [{}] }),
+    surface: { width: 1280, height: 800, left: 0, bottom: 0, target: { width: 1280, height: 800 } },
+    standing: () => ({ matrix: identity, visible: true, alpha: 1 }),
+    cameraLook: () => ({ center: [0, 0, 0], up: [0, 1, 0] }), activeCamera: () => null, freeLook: () => null,
+    m4invert: () => identity, eyePlace: () => [0, 0, 800], sheetFrames: () => null, depthOf() {}, viewProjection: () => identity,
+  });
+  system.state.color = [1, 1, 1];
+  return steps => {
+    for (let i = 0; i < steps; i++) system.step(1 / 64);
+    system.draw();
+    return strip;
+  };
+}
+
+test('rope trails keep the authored history and scroll the partial segment after filling', () => {
+  const draw = drawTrail(false, 4, 0);
+  const young = draw(24);
+  assert.equal(young.length, 3 * 16);
+  close(young[0], 0);
+  close(young[3], 1);
+  close(young[19], 1 / 3);
+  const full = draw(48);
+  assert.equal(full.length, 5 * 16);
+  close(full[0], 16);
+  close(full[3], 1 + 0.5 / 3);
+  close(full[64], 72);
+  close(full[67], 0);
+  assert.deepEqual(Array.from(drawTrail(false, undefined, 0)(72)), Array.from(full));
+  assert.equal(drawTrail(false, 8, 3)(72).length, (8 * 4 + 1) * 16);
+});
+
+test('3D trails use the same crosswise texture direction and subdivision as the Windows ramp', () => {
+  const strip = drawTrail(true, 4, 3)(72);
+  assert.equal(strip.length, 4 * 4 * 6 * 9);
+  assert.ok(strip[1] < strip[10]);
+  close(strip[3], 0);
+  close(strip[12], 1);
+  close(strip[4], 1 + 0.5 / 3);
+  close(strip[22], strip[4] - 0.15625 / 3);
+});
+
+test('angular movement scales, integrates and damps all three spin components', () => {
+  const system = build({
+    initializer: [fixed('rotationrandom', '0.7 -0.6 0.4'), fixed('angularvelocityrandom', '1 2 -3')],
+    operator: [{ name: 'angularmovement', force: '4 -5 6', drag: 2 }],
+  }, { speed: 0.5 });
+  system.step(0.02);
+  const p = system.particles[0];
+  close(p.angleX, 0.7 + 0.54 * 0.02);
+  close(p.angleY, -0.6 + 0.95 * 0.02);
+  close(p.angle, 0.4 - 1.44 * 0.02);
+  close(p.spinX, 0.54 * 0.96);
+  close(p.spinY, 0.95 * 0.96);
+  close(p.spin, -1.44 * 0.96);
+});
+
+// Capture one instanced quad per renderer in 2D, or its six vertices in 3D.
+function spriteDraws(renderer, { angle = '0 0 0', velocity = '0 0 0', inDepth = false, roll = 0 } = {}) {
+  const draws = [];
+  const uniforms = new Proxy({}, { get: () => ({ location: 0 }) });
+  const gl = new Proxy({
+    bufferSubData(target, offset, data) { draws.push(Array.from(data)); },
+    bufferData(target, data) { if (data.length) draws.push(Array.from(data)); },
+  }, { get: (obj, key) => obj[key] || (() => {}) });
+  const rotation = z => page.makePlacing({}).matrixOf([0, 0, 0], [0, 0, z], [1, 1, 1]);
+  const system = build({
+    renderer, maxcount: 1, starttime: 0,
+    initializer: [fixed('sizerandom', 2), fixed('rotationrandom', angle), fixed('velocityrandom', velocity)],
+  }, {}, {}, {
+    gl, inDepth, link: () => ({ uniforms }), CHANNELS: {}, texture: () => ({ layers: [{}] }),
+    surface: { width: 1280, height: 800, left: -640, bottom: -400, target: { width: 1280, height: 800 } },
+    standing: () => ({ matrix: rotation(roll), visible: true, alpha: 1 }),
+    cameraLook: () => ({ center: [0, 0, 0], up: [0, 1, 0] }), activeCamera: () => null, freeLook: () => null,
+    m4invert: () => rotation(-roll), eyePlace: () => [0, 0, 800], sheetFrames: () => null, depthOf() {}, viewProjection: () => identity,
+  });
+  system.state.color = [1, 1, 1];
+  system.step(1 / 60);
+  system.draw();
+  assert.equal(system.particles.length, 1);
+  return draws;
+}
+
+test('tilt foreshortens sprites and flips the texture beyond a quarter turn', () => {
+  const sprite = { name: 'sprite' };
+  const [flat] = spriteDraws([sprite], { angle: '1 1 0' });
+  close(flat[12], Math.cos(1));
+  close(flat[13], 0);
+  close(flat[14], Math.sin(1) ** 2);
+  close(flat[15], Math.cos(1));
+  const [back] = spriteDraws([sprite], { angle: '2 0 0' });
+  close(back[15], Math.cos(2));
+  const [deep] = spriteDraws([sprite], { angle: '1 1 0', inDepth: true });
+  close(deep[9] - deep[0], flat[12]);
+  close(deep[11] - deep[2], Math.sin(1));
+  close(deep[0] - deep[18], flat[14]);
+  close(deep[1] - deep[19], flat[15]);
+});
+
+test('sprite axes follow renderer orientation and the camera alignment flag', () => {
+  const [fixedZ, uprightX, rolled, aligned] = spriteDraws([
+    { name: 'sprite', orientation: 'fixed', axis: '0 0 1' },
+    { name: 'sprite', orientation: 'upright', axis: '1 0 0' },
+    { name: 'sprite' }, { name: 'sprite', flags: 1 },
+  ], { roll: 0.7 });
+  close(fixedZ[12], Math.cos(0.7));
+  close(uprightX[14], Math.cos(0.7));
+  close(rolled[13], Math.sin(0.7));
+  close(aligned[12], 1);
+  close(aligned[13], 0);
+});
+
+test('sprite and sprite trail render the same particle in the declared order', () => {
+  const sprite = { name: 'sprite' }, trail = { name: 'spritetrail', length: 0.03 };
+  for (const inDepth of [false, true]) {
+    const options = { velocity: '100 0 0', inDepth };
+    const first = spriteDraws([sprite, trail], options);
+    const second = spriteDraws([trail, sprite], options);
+    assert.equal(first.length, 2);
+    assert.deepEqual(first, second.reverse());
+    if (inDepth) {
+      close(first[0][0] - first[0][18], 0);
+      close(first[1][0] - first[1][18], 3);
+    } else {
+      close(first[0][14], 0);
+      close(first[1][14], 3);
+    }
+  }
 });

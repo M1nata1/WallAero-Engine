@@ -57,6 +57,13 @@
         return '"' + fontsMade[id] + '", -apple-system, sans-serif';
       }
       if (/\.(ttf|otf|ttc|woff2?)$/.test(id)) {
+        // Metal can use an installed Wallpaper Engine face directly. A scene's
+        // own font above always wins. No local paths go into the project.
+        if (!fontsMade[id] && !fontsMissed[id] && document.fonts && document.fonts.loadStock) {
+          var alias = 'wallaero-font-' + (Object.keys(fontsMade).length + 1);
+          if (document.fonts.loadStock(alias, id)) fontsMade[id] = alias;
+        }
+        if (fontsMade[id]) return '"' + fontsMade[id] + '", -apple-system, sans-serif';
         if (!fontsMissed[id]) {
           fontsMissed[id] = true;
           note('the font ' + name + ' is not in the scene; if the Mac does not have it, the system\'s stands in for it');
