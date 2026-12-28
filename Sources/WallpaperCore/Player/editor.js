@@ -126,7 +126,7 @@
     // The scene as a whole: whether it moves with the pointer, whether what is bright glows.
     function amendGeneral() {
       [['parallax', 'cameraparallax'], ['parallaxAmount', 'cameraparallaxamount'], ['bloom', 'bloom'],
-       ['bloomStrength', 'bloomstrength']].forEach(function (pair) {
+       ['bloomStrength', ctx.hdrEnabled() ? 'bloomhdrstrength' : 'bloomstrength']].forEach(function (pair) {
         var value = ctx.changes[pair[0]];
         if (isSet(value)) {
           general[pair[1]] = replaced(ctx.pristine.general[pair[1]], typeof value === 'boolean' ? value : Number(value));
@@ -304,7 +304,8 @@
       // whose effect works out the time of day for the rest of the scene (3151551777's
       // "DAY-NIGHT") is made at once, for its scripts to run.
       var effectsScripted = /"script"\s*:/.test(JSON.stringify(object.effects || []));
-      if (thing.state.visible || (!object.image && !object.particle && !object.model) || usedByOthers[String(object.id)] || effectsScripted) {
+      if (thing.state.visible || (!object.image && !object.particle && !object.model) || usedByOthers[String(object.id)] || effectsScripted ||
+          (object.model && ctx.scriptModels.has(object.model))) {
         finish();
       } else {
         // A picture that is hidden is made ready when it first shows: its files are not

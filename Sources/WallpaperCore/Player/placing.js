@@ -199,7 +199,7 @@
           drawPart(index);
           continue;
         }
-        var mask = ctx.acquire(width, height);
+        var mask = ctx.acquire(width, height, false);
         ctx.gl.bindFramebuffer(ctx.gl.FRAMEBUFFER, mask.framebuffer);
         ctx.gl.viewport(0, 0, width, height);
         ctx.gl.clearColor(0, 0, 0, 0);

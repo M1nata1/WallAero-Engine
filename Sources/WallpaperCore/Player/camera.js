@@ -155,7 +155,7 @@
         above = up.visible;
         // One that hangs on a point of a picture that bends — a head — goes where the point
         // is, and is placed from there.
-        var name = thing.said ? plain(thing.said.attachment) : null;
+        var name = thing.scriptAttachment !== undefined ? thing.scriptAttachment : plain((thing.said || {}).attachment);
         var point = typeof name === 'string' && name && parent.puppet && parent.puppet.attachment ? parent.puppet.attachment(name) : null;
         if (point) matrix = ctx.times([point[0], point[1], 0, 0, point[2], point[3], 0, 0, 0, 0, 1, 0, point[4], point[5], 0, 1], matrix);
         // One that hangs on a point of a model in three dimensions — a bone the model's

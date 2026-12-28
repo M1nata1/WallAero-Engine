@@ -55,19 +55,20 @@
           object.draw(pass === 'under' ? 'through' : pass);
         });
       });
-      if (flag(general.bloom, defaults.general.bloom)) glow();
+      var output = ctx.sceneTarget;
+      if (flag(general.bloom, defaults.general.bloom)) output = glow() || output;
       // Dark for a moment while the camera goes from one of its paths to the next.
       var onPath = inDepth && !freeLook() ? pathLook(activeCamera()) : null;
       if (onPath && onPath.dark > 0) {
         fadeWhite = fadeWhite || flat(255, 255, 255, 255);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, ctx.sceneTarget.framebuffer);
-        gl.viewport(0, 0, ctx.sceneTarget.width, ctx.sceneTarget.height);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, output.framebuffer);
+        gl.viewport(0, 0, output.width, output.height);
         put(fadeWhite.layers[0], FILL, [0, 0, 0, onPath.dark], 'translucent');
       }
       // Onto the canvas, turned over: the scene is kept with its top row first.
-      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, ctx.sceneTarget.framebuffer);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, output.framebuffer);
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-      gl.blitFramebuffer(0, 0, ctx.sceneTarget.width, ctx.sceneTarget.height, 0, ctx.sceneTarget.height, ctx.sceneTarget.width, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.blitFramebuffer(0, 0, output.width, output.height, 0, output.height, output.width, 0, gl.COLOR_BUFFER_BIT, gl.NEAREST);
       ctx.frames++;
     }
 

@@ -1,5 +1,4 @@
 import AppKit
-import CoreText
 import CoreVideo
 import Foundation
 import JavaScriptCore
@@ -46,6 +45,8 @@ public final class MetalScenePlayer {
     private let gl: MetalGL
     private let textureCache: CVMetalTextureCache?
     private var canvases: [Int: Canvas2D] = [:]
+    private let fonts = Canvas2D.Fonts()
+    private lazy var stockFonts = SceneFontFiles.local()
     private var media: [Int: MediaElement] = [:]
     private var captured: [Int: GLSource] = [:]
     private var nextHandle = 1
@@ -653,7 +654,7 @@ public final class MetalScenePlayer {
             guard let self else { return 0 }
             let id = self.nextHandle
             self.nextHandle += 1
-            self.canvases[id] = Canvas2D(width: width, height: height)
+            self.canvases[id] = Canvas2D(width: width, height: height, fonts: self.fonts)
             return id
         }
         define("canvasMake", canvasMake)
@@ -718,12 +719,14 @@ public final class MetalScenePlayer {
         let fontLoad: @convention(block) (String, String) -> Bool = { [weak self] family, path in
             guard let self else { return false }
             let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : self.folder.appendingPathComponent(path)
-            guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor],
-                  let first = descriptors.first else { return false }
-            Canvas2D.fonts[family] = first
-            return true
+            return self.fonts.load(url, as: family)
         }
         define("fontLoad", fontLoad)
+        let stockFont: @convention(block) (String, String) -> Bool = { [weak self] family, name in
+            guard let self, let url = self.stockFonts[name] else { return false }
+            return self.fonts.load(url, as: family)
+        }
+        define("stockFont", stockFont)
 
         // Time
         let timer: @convention(block) (Int, Double, Bool) -> Void = { [weak self] id, delay, repeats in

@@ -50,7 +50,7 @@
       value.read = function () {
         // A script carries on from what the value is; anything else starts from what the
         // scene says.
-        var result = script && script.made !== undefined ? value.now : base();
+        var result = script && script.made && !script.made.propertyBlock ? value.now : base();
         if (curve && ctx.timelineAt !== null) result = curve(ctx.timelineAt, result);
         else if (curve && (motion.leader || motion).started) result = curve((motion.leader || motion).at, result);
         if (script) result = ctx.runScript(script, result);

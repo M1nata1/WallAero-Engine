@@ -5,18 +5,24 @@
 
     var targets = {};   // those not in use, by size
 
-    function acquire(width, height) {
+    // Keep highlights above 1.0 through compositing and the bloom passes.
+    // The final blit converts to the display's normalized pixel format.
+    var halfFloat = !!(gl.getExtension('EXT_color_buffer_half_float') || gl.getExtension('EXT_color_buffer_float'));
+    ctx.hdrEnabled = function () { return halfFloat && flag(ctx.general.hdr, defaults.general.hdr); };
+
+    function acquire(width, height, hdr) {
       width = Math.max(1, Math.round(width));
       height = Math.max(1, Math.round(height));
-      var id = width + 'x' + height;
+      if (hdr === undefined) hdr = ctx.hdrEnabled();
+      var id = width + 'x' + height + (hdr ? 'f' : '');
       var free = targets[id];
       if (free && free.length) return free.pop();
       var texture = newTexture(true, true);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texImage2D(gl.TEXTURE_2D, 0, hdr ? gl.RGBA16F : gl.RGBA8, width, height, 0, gl.RGBA, hdr ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, null);
       var framebuffer = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-      return { id: id, framebuffer: framebuffer, texture: texture, width: width, height: height };
+      return { id: id, hdr: hdr, framebuffer: framebuffer, texture: texture, width: width, height: height };
     }
 
     function release(target) {

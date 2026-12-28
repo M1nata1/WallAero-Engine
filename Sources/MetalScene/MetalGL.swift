@@ -153,7 +153,11 @@ final class MetalGL {
             switch op {
             case GLOp.bindFramebuffer:
                 let target = int(), fb = int()
-                if target == GLConstant.framebuffer || target == GLConstant.drawFramebuffer { drawFB = fb }
+                if target == GLConstant.framebuffer || target == GLConstant.drawFramebuffer {
+                    // A pass with no geometry can still be sampled by the next one.
+                    if drawFB != fb { flushClear(drawFB) }
+                    drawFB = fb
+                }
                 if target == GLConstant.framebuffer || target == GLConstant.readFramebuffer { readFB = fb }
             case GLOp.bindVertexArray: vertexArray = int()
             case GLOp.bindTexture: _ = int(); unitTextures[unit] = int()

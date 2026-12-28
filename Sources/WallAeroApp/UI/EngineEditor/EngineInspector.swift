@@ -690,10 +690,19 @@ private struct EngineSceneProperties: View {
             NumberRow("Camera Zoom", value: model.general("zoom", default: WallpaperEngineDefaults.general("zoom")?.numberValue ?? 0), in: 0.5...3, step: 0.01)
         }
         Section("Bloom") {
+            Toggle("HDR", isOn: model.generalFlag("hdr", default: WallpaperEngineDefaults.general("hdr")?.boolValue ?? false))
             Toggle("Bloom", isOn: model.generalFlag("bloom", default: WallpaperEngineDefaults.general("bloom")?.boolValue ?? false))
             if model.document[general: "bloom"]?.plain.boolValue == true {
-                NumberRow("Strength", value: model.general("bloomstrength", default: WallpaperEngineDefaults.general("bloomstrength")?.numberValue ?? 0), in: 0...5, step: 0.01)
-                NumberRow("Threshold", value: model.general("bloomthreshold", default: WallpaperEngineDefaults.general("bloomthreshold")?.numberValue ?? 0), in: 0...1, step: 0.01)
+                if model.document[general: "hdr"]?.plain.boolValue == true {
+                    NumberRow("Strength", value: model.general("bloomhdrstrength", default: WallpaperEngineDefaults.general("bloomhdrstrength")?.numberValue ?? 2), in: 0...10, step: 0.01)
+                    NumberRow("Threshold", value: model.general("bloomhdrthreshold", default: WallpaperEngineDefaults.general("bloomhdrthreshold")?.numberValue ?? 1), in: 0...5, step: 0.01)
+                    NumberRow("Feather", value: model.general("bloomhdrfeather", default: WallpaperEngineDefaults.general("bloomhdrfeather")?.numberValue ?? 0.1), in: 0...1, step: 0.01)
+                    NumberRow("Scatter", value: model.general("bloomhdrscatter", default: WallpaperEngineDefaults.general("bloomhdrscatter")?.numberValue ?? 1.619), in: 0...3, step: 0.001)
+                    NumberRow("Iterations", value: model.general("bloomhdriterations", default: WallpaperEngineDefaults.general("bloomhdriterations")?.numberValue ?? 8), in: 1...10)
+                } else {
+                    NumberRow("Strength", value: model.general("bloomstrength", default: WallpaperEngineDefaults.general("bloomstrength")?.numberValue ?? 0), in: 0...5, step: 0.01)
+                    NumberRow("Threshold", value: model.general("bloomthreshold", default: WallpaperEngineDefaults.general("bloomthreshold")?.numberValue ?? 0), in: 0...1, step: 0.01)
+                }
             }
         }
     }

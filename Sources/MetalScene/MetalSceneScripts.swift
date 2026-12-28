@@ -74,8 +74,8 @@ enum MetalSceneScripts {
         function id(object) { return object ? object.id : 0; }
         function made(kind) { return { id: nextId++, kind: kind }; }
 
-        gl.getExtension = function () { return null; };
-        gl.getSupportedExtensions = function () { return []; };
+        gl.getExtension = function (name) { return name === 'EXT_color_buffer_half_float' ? {} : null; };
+        gl.getSupportedExtensions = function () { return ['EXT_color_buffer_half_float']; };
         gl.getParameter = function (name) { return name === CONSTANTS.MAX_TEXTURE_SIZE ? 16384 : null; };
         gl.getError = function () { return 0; };
         gl.isContextLost = function () { return false; };
@@ -431,7 +431,9 @@ enum MetalSceneScripts {
         documentElement: {},
         querySelector: function () { return null; },
         querySelectorAll: function () { return []; },
-        fonts: { add: function () {}, ready: Promise.resolve() },
+        fonts: { add: function () {}, ready: Promise.resolve(),
+          loadStock: function (family, name) { return native.stockFont(family, name); }
+        },
         visibilityState: 'visible',
         hidden: false
       };

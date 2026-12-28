@@ -70,6 +70,9 @@
     "general": {
       "ambientcolor": 0,
       "bloom": false,
+      "bloomhdrfeather": 0.1,
+      "bloomhdriterations": 8,
+      "bloomhdrscatter": 1.619,
       "bloomhdrstrength": 2,
       "bloomhdrthreshold": 1,
       "bloomstrength": 2,
@@ -296,6 +299,7 @@
         "turbulence": {
           "scale": 0.01,
           "timescale": 20,
+          "phasemax": 0,
           "speedmin": 500,
           "speedmax": 1000,
           "mask": [
@@ -335,13 +339,12 @@
         },
         "maintaindistancetocontrolpoint": {
           "controlpoint": 0,
-          "distance": 100,
-          "variablestrength": 5
+          "distance": 200,
+          "variablestrength": 0
         },
         "maintaindistancebetweencontrolpoints": {
           "controlpointstart": 0,
-          "controlpointend": 1,
-          "variablestrength": 5
+          "controlpointend": 1
         },
         "boids": {
           "neighborthreshold": 50,

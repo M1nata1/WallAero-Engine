@@ -50,6 +50,7 @@
           scene: ctx.sceneWidth + '×' + ctx.sceneHeight, drawn: ctx.canvas.width + '×' + ctx.canvas.height, frames: ctx.frames,
           seconds: Math.round(ctx.time * 10) / 10, moving: isMoving(), lively: isLively(), loading: ctx.loading,
           scripts: ctx.scripts.filter(function (script) { return script.made; }).length + ' of ' + ctx.scripts.length,
+          propertyBlocks: ctx.scripts.filter(function (script) { return script.made && script.made.propertyBlock; }).length,
           objects: objects.map(function (object) {
             return object.name + (standing(object).visible ? '' : ' (hidden)') +
                    (object.effects ? ' (' + object.effects.length + ' effects' +
@@ -179,7 +180,9 @@
         return {
           width: ctx.sceneWidth, height: ctx.sceneHeight,
           parallax: flag(ctx.pristine.general.cameraparallax, false), parallaxAmount: number(ctx.pristine.general.cameraparallaxamount, 0.5),
-          bloom: flag(ctx.pristine.general.bloom, false), bloomStrength: number(ctx.pristine.general.bloomstrength, 2),
+          bloom: flag(ctx.pristine.general.bloom, false),
+          bloomStrength: ctx.hdrEnabled() ? number(ctx.pristine.general.bloomhdrstrength, defaults.general.bloomhdrstrength)
+            : number(ctx.pristine.general.bloomstrength, defaults.general.bloomstrength),
           objects: ctx.pristine.order.filter(function (object) { return numbered(object.id); }).map(describeObject)
         };
       },

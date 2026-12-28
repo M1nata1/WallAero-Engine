@@ -15,6 +15,7 @@ sounds.js
 particles.js
 texts.js
 puppets.js
+model-data.js
 models.js
 editor.js
 scene-scripts.js

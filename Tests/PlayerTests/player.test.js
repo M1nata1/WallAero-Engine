@@ -190,3 +190,181 @@ test('disablepropagation blocks clicks below a solid layer even when it has no s
   tellPointer('up');
   assert.deepStrictEqual(clicks, [high, low, high]);
 });
+
+function scriptScene() {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const page = vm.createContext({ editorClock: { on: false }, editorView: { free: false }, note: assert.fail });
+  for (const file of ['values', 'defaults', 'curves', 'placing', 'camera', 'script-math', 'scripts', 'model-data', 'scene-scripts', 'live-values', 'player-api']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../Sources/WallpaperCore/Player', file + '.js'), 'utf8'), page);
+  }
+  const ctx = { scripts: [], editions: 0, things: [], general: {}, changed() {} };
+  Object.assign(ctx, { shared: {}, objects: ctx.things, byId: {}, viewOnce: { frame: -1 }, frames: 1,
+    isSet: x => x != null, settleIn() {} }, page.makePlacing(ctx));
+  Object.assign(ctx, page.makeCamera(ctx));
+  ctx.m4mul = ctx.times;
+  Object.assign(ctx, page.makeSceneScripts(ctx), page.makeLiveValues(ctx));
+  page.makePlayerApi(ctx);
+  return ctx;
+}
+
+test('Workshop visibility scripts see settings changed after initialization under both spellings', () => {
+  for (const name of ['wallpaperPluginProps', 'wallpaperPpluginProps']) {
+    const ctx = scriptScene();
+    const value = ctx.live({ value: true, user: 'show_day',
+      script: 'const settings = ' + name + '; export function update() { return settings.show_day; }' }, 1, true, null, 'flag');
+    assert.equal(value.read(), true);
+    for (const show_day of [false, true, false, true, false]) {
+      ctx.player.setProperties({ show_day });
+      assert.equal(value.read(), show_day);
+    }
+    assert.equal(Object.keys(ctx.scriptErrors).length, 0);
+  }
+});
+
+test('Workshop slider metadata is read as data and preserves the particle override', () => {
+  const ctx = scriptScene();
+  const script = "// Asset reference\r\nexport let __workshopId = '123';\n" +
+    '"properties": {"amount": {"type":"slider","min":0,"max":200,"value":100,"text":"Amount"}}';
+  const value = ctx.live({ value: 0.41, script, user: 'speed', scriptproperties: { amount: 80 } }, 1, 1);
+  assert.equal(value.read()[0], 0.41);
+  assert.equal(value.script.made.scriptProperties.amount, 80);
+  assert.equal(engine.api.checkScript(script), null);
+  assert.deepEqual(JSON.parse(JSON.stringify(engine.api.scriptDeclares(script))),
+    [{ name: 'amount', label: 'Amount', value: 100, min: 0, max: 200, kind: 'slider' }]);
+  ctx.player.setProperties({ speed: 0 });
+  assert.equal(value.read()[0], 0);
+  assert.ok(engine.api.checkScript(script + '\nthrow new Error();'));
+  assert.ok(engine.api.checkScript(script.replace('100', 'bad')));
+  assert.ok(engine.api.checkScript(script.replace('slider', 'unknown')));
+});
+
+function scriptLayers() {
+  const ctx = scriptScene();
+  for (const [id, name, origin] of [[1, 'parent', [10, 20, 0]], [2, 'child', [40, 60, 0]]]) {
+    const state = { origin, angles: [0, 0, 0], scale: [1, 1, 1], alpha: [1] };
+    ctx.things.push(ctx.byId[id] = { name, id, state, said: { origin: origin.join(' ') } });
+  }
+  ctx.live({ value: true, script: `export function init() {
+    shared.child = thisLayer;
+    shared.parent = thisScene.getLayer("parent");
+  }` }, 1, true, ctx.byId[2], 'flag').read();
+  return ctx;
+}
+
+function checkVector(actual, x, y, z) {
+  for (const [key, expected] of Object.entries({ x, y, z })) {
+    assert.ok(Math.abs(actual[key] - expected) < 0.001, key + ': ' + actual[key] + ' vs ' + expected);
+  }
+}
+
+// Angles read back from a text layer running the same calls in Wallpaper Engine 2.8.42.
+test('layer facing uses positive Z, the given up axis and local coordinates', () => {
+  const { child, parent } = scriptLayers().shared;
+  child.lookAt({ x: 41, y: 62, z: -3 });
+  checkVector(child.angles, 147.688, 18.435, 180);
+  child.lookAtYaw({ x: 41, y: 62, z: -3 });
+  checkVector(child.angles.abs(), 180, 18.435, 180);
+  const up = { x: 0, y: 0, z: 1 };
+  child.lookAt({ x: 41, y: 62, z: -3 }, up);
+  checkVector(child.angles, 143.301, 0, 153.435);
+  child.lookAtYaw({ x: 41, y: 62, z: -3 }, up);
+  checkVector(child.angles, 90, 0, 153.435);
+  child.lookAt(child.origin);
+  checkVector(child.angles, 90, 0, 153.435);
+  child.angles = { x: 15, y: 30, z: 50 };
+  child.rotateObjectSpace({ x: 10, y: 20, z: 40 });
+  checkVector(child.angles, -131.430, 34.018, -169.749);
+  parent.angles = { z: 90 };
+  parent.scale = 2;
+  child.angles = 0;
+  child.setParent(parent, true);
+  checkVector(child.origin, 20, -15, 0);
+  checkVector(child.angles, 0, 0, -90);
+  checkVector(child.scale, 0.5, 0.5, 0.5);
+  child.lookAt({ x: 1, y: 2, z: -3 });
+  checkVector(child.angles, 138.530, -81.027, 180);
+  child.setParent(undefined, true);
+  checkVector(child.origin, 40, 60, 0);
+});
+
+test('setParent follows attachment motion, rejects cycles and detaches without a jump', () => {
+  const ctx = scriptLayers();
+  const { child, parent } = ctx.shared;
+  let offset = 12;
+  ctx.byId[1].puppet = { attachmentNames: ['hand'],
+    attachment: name => name === 'hand' ? [1, 0, 0, 1, offset, 5] : null };
+  child.setParent('parent', 0, true);
+  checkVector(child.origin, 18, 35, 0);
+  parent.setParent(child);
+  assert.equal(parent.getParent(), null);
+  offset += 4;
+  checkVector(child.getTransformMatrix().translation(), 44, 60, 0);
+  child.setParent(undefined, true);
+  checkVector(child.origin, 44, 60, 0);
+  parent.scale = 0;
+  child.setParent(1, true);
+  assert.equal(child.getParent(), null);
+  parent.scale = 1;
+  child.setParent(1, false);
+  checkVector(child.getTransformMatrix().translation(), 54, 80, 0);
+  ctx.byId[1].attachmentNames = ['tip'];
+  ctx.byId[1].attachmentMatrix = name => name === 'tip' ?
+    ctx.matrixOf([2, 3, 4], [0, Math.PI / 4, 0], [1, 1, 1]) : null;
+  checkVector(parent.getAttachmentAngles('tip'), 0, 45, 0);
+  checkVector(parent.getAttachmentOrigin(0), 2, 3, 4);
+  child.setParent(parent, 'tip', true);
+  checkVector(child.getTransformMatrix().translation(), 54, 80, 0);
+});
+
+test('init publishes layer values before the first update and preserves explicit writes', () => {
+  const ctx = scriptLayers();
+  const owner = ctx.byId[2];
+  owner.lives = {};
+  function start(name, raw, script, kind) {
+    const value = owner.lives[name] = ctx.live({ value: raw, script }, 1, raw, owner, kind);
+    owner.state[name] = value.now;
+    value.now = ctx.readyScript(value.script, value.now);
+    return value;
+  }
+  start('text', 'ready', 'export function init() { return "measured"; }', 'text');
+  assert.equal(ctx.shared.child.text, 'measured');
+  const alpha = start('alpha', 1, `
+    export function init() { return thisLayer.text === "measured" ? 0.25 : 0; }
+    export function update(value) { return value * 2; }`, 'numbers');
+  assert.equal(ctx.shared.child.alpha, 0.25);
+  assert.equal(ctx.runScript(alpha.script, owner.state.alpha)[0], 0.5);
+  start('visible', true, 'export function init() { thisLayer.visible = false; }', 'flag');
+  assert.equal(ctx.shared.child.visible, false);
+});
+
+test('HDR targets stay separate from masks and fall back to RGBA8 without renderable half floats', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(__dirname, '../../Sources/WallpaperCore/Player/targets.js'), 'utf8');
+  const makeTargets = vm.runInNewContext(source + '\nmakeTargets', {
+    flag: (v) => v, defaults: { general: { hdr: false } }
+  });
+  for (const extension of [null, 'EXT_color_buffer_half_float', 'EXT_color_buffer_float']) {
+    const formats = [];
+    const gl = {
+      RGBA8: 1, RGBA16F: 2, UNSIGNED_BYTE: 3, HALF_FLOAT: 4,
+      getExtension: (name) => name === extension ? {} : null,
+      createFramebuffer: () => ({}), bindFramebuffer() {}, framebufferTexture2D() {},
+      texImage2D(...args) { formats.push([args[2], args[7]]); }
+    };
+    const ctx = { gl, general: { hdr: true }, newTexture: () => ({}) };
+    const { acquire, release } = makeTargets(ctx);
+    const color = acquire(8, 8);
+    assert.strictEqual(color.hdr, !!extension);
+    release(color);
+    const mask = acquire(8, 8, false);
+    assert.strictEqual(mask.hdr, false);
+    release(mask);
+    ctx.general.hdr = false;
+    assert.strictEqual(acquire(8, 8), mask);
+    assert.deepStrictEqual(formats, extension ? [[2, 4], [1, 3]] : [[1, 3]]);
+  }
+});

@@ -56,23 +56,124 @@
       '}'
     ].join('\n'), 'the player\'s own shader');
 
+    function fill(target, program, source) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+      gl.viewport(0, 0, target.width, target.height);
+      gl.useProgram(program.program);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, source.texture);
+      gl.uniform1i(program.uniforms.u_Texture.location, 0);
+    }
+
+    // Each step downsamples four points or adds a wider halo to a finer level.
+    // Only the first reduction extracts the light above the soft threshold.
+    var hdrProgram, singleProgram;
+    function hdrGlow(strength, threshold, tint) {
+      var levels = Math.min(10, Math.max(1, Math.round(number(general.bloomhdriterations, defaults.general.bloomhdriterations))));
+      // The one-iteration setting on the Ultra preset shows the scene as linear
+      // RGB converted to sRGB, with no spread. Keep the original target intact.
+      if (levels === 1) {
+        if (!singleProgram) singleProgram = link(ctx.fillVertex, [
+          '#version 300 es',
+          'precision highp float;',
+          'in vec2 v_Uv;',
+          'uniform sampler2D u_Texture;',
+          'out vec4 color;',
+          'void main() {',
+          '  vec3 c = clamp(texture(u_Texture, v_Uv).rgb, 0.0, 1.0);',
+          '  vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;',
+          '  color = vec4(mix(c * 12.92, hi, step(vec3(0.0031308), c)), 1.0);',
+          '}'
+        ].join('\n'), 'HDR transfer');
+        if (!singleProgram) return;
+        gl.disable(gl.BLEND);
+        gl.bindVertexArray(passShape);
+        fill(ctx.copyTarget, singleProgram, ctx.sceneTarget);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.bindVertexArray(null);
+        return ctx.copyTarget;
+      }
+      if (!hdrProgram) hdrProgram = link(ctx.fillVertex, [
+        '#version 300 es',
+        'precision highp float;',
+        'in vec2 v_Uv;',
+        'uniform sampler2D u_Texture;',
+        'uniform vec2 u_Offset;',
+        'uniform vec3 u_Gain;',
+        'uniform vec2 u_Knee;',
+        'out vec4 color;',
+        'void main() {',
+        '  vec2 d = vec2(u_Offset.x, -u_Offset.y);',
+        '  vec3 light = 0.25 * (texture(u_Texture, v_Uv+d).rgb + texture(u_Texture, v_Uv-d).rgb',
+        '                   + texture(u_Texture, v_Uv+u_Offset).rgb + texture(u_Texture, v_Uv-u_Offset).rgb);',
+        '  if (u_Knee.x >= 0.0) {',
+        '    light = max(light, vec3(0.0));',
+        '    float peak = max(light.r, max(light.g, light.b));',
+        '    float excess = peak - u_Knee.x;',
+        '    float t = clamp(excess + u_Knee.y, 0.0, 2.0 * u_Knee.y);',
+        '    float soft = t * t / max(0.00001, 4.0 * u_Knee.y);',
+        '    light *= max(excess, soft) / max(0.00001, peak);',
+        '  }',
+        '  color = vec4(light * u_Gain, 1.0);',
+        '}'
+      ].join('\n'), 'HDR bloom');
+      if (!hdrProgram) return;
+      var scatter = Math.max(0, Math.min(3, number(general.bloomhdrscatter, defaults.general.bloomhdrscatter)));
+      var feather = Math.max(0, Math.min(1, number(general.bloomhdrfeather, defaults.general.bloomhdrfeather)));
+      var uniforms = hdrProgram.uniforms;
+      gl.useProgram(hdrProgram.program);
+      gl.bindVertexArray(passShape);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.uniform1i(uniforms.u_Texture.location, 0);
+      function draw(source, target, offset) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+        gl.viewport(0, 0, target.width, target.height);
+        gl.bindTexture(gl.TEXTURE_2D, source.texture);
+        gl.uniform2f(uniforms.u_Offset.location, offset / source.width, offset / source.height);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+      var chain = [ctx.sceneTarget];
+      gl.disable(gl.BLEND);
+      // For N levels the contribution at level i is proportional to scatter^i.
+      // The reference normalizes against the first and penultimate levels.
+      var gain = strength / (1 + Math.pow(scatter, levels - 2));
+      for (var i = 0; i < levels; i++) {
+        var source = chain[i];
+        var target = acquire(Math.floor(source.width / 2), Math.floor(source.height / 2), true);
+        chain.push(target);
+        if (i === 0) {
+          gl.uniform3f(uniforms.u_Gain.location, gain * tint[0], gain * tint[1], gain * tint[2]);
+          gl.uniform2f(uniforms.u_Knee.location, threshold, threshold * feather);
+        } else {
+          gl.uniform3f(uniforms.u_Gain.location, 1, 1, 1);
+          gl.uniform2f(uniforms.u_Knee.location, -1, 0);
+        }
+        draw(source, target, i === 0 ? 1 : 1.15);
+      }
+      gl.enable(gl.BLEND);
+      gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
+      gl.uniform2f(uniforms.u_Knee.location, -1, 0);
+      for (var j = chain.length - 1; j > 0; j--) {
+        var weight = j === 1 ? 1 : scatter;
+        gl.uniform3f(uniforms.u_Gain.location, weight, weight, weight);
+        draw(chain[j], chain[j - 1], j === 1 ? 0 : 0.5);
+        release(chain[j]);
+      }
+      gl.bindVertexArray(null);
+    }
+
     function glow() {
-      // In a scene drawn with a high range of brightness, the glow has settings of its own; its
-      // threshold counts from brighter than white, which a picture here never is.
-      var hdr = flag(general.hdr, defaults.general.hdr);
-      var strength = hdr ? number(general.bloomhdrstrength, defaults.general.bloomhdrstrength) : number(general.bloomstrength, defaults.general.bloomstrength);
-      var threshold = hdr ? Math.min(0.95, number(general.bloomhdrthreshold, defaults.general.bloomhdrthreshold) * 0.65) : number(general.bloomthreshold, defaults.general.bloomthreshold);
+      var tint = numbers(general.bloomtint, 3, defaults.general.bloomtint);
+      if (ctx.sceneTarget.hdr) {
+        var hdrStrength = number(general.bloomhdrstrength, defaults.general.bloomhdrstrength);
+        if (hdrStrength > 0) return hdrGlow(hdrStrength, Math.max(0, number(general.bloomhdrthreshold, defaults.general.bloomhdrthreshold)), tint);
+        return;
+      }
+      var strength = number(general.bloomstrength, defaults.general.bloomstrength);
+      var threshold = number(general.bloomthreshold, defaults.general.bloomthreshold);
       if (!brightProgram || !blurProgram || !(strength > 0)) return;
       var quarter = acquire(ctx.sceneTarget.width / 4, ctx.sceneTarget.height / 4);
       var small = [acquire(ctx.sceneTarget.width / 8, ctx.sceneTarget.height / 8), acquire(ctx.sceneTarget.width / 8, ctx.sceneTarget.height / 8)];
-      function fill(target, program, source) {
-        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
-        gl.viewport(0, 0, target.width, target.height);
-        gl.useProgram(program.program);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, source.texture);
-        gl.uniform1i(program.uniforms.u_Texture.location, 0);
-      }
       gl.disable(gl.BLEND);
       gl.bindVertexArray(passShape);
       fill(quarter, brightProgram, ctx.sceneTarget);
@@ -88,7 +189,6 @@
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       gl.bindFramebuffer(gl.FRAMEBUFFER, ctx.sceneTarget.framebuffer);
       gl.viewport(0, 0, ctx.sceneTarget.width, ctx.sceneTarget.height);
-      var tint = numbers(general.bloomtint, 3, defaults.general.bloomtint);
       put({ texture: small[1].texture }, FILL, [tint[0], tint[1], tint[2], 1], 'additive');
       release(quarter);
       small.forEach(release);

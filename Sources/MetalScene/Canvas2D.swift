@@ -28,10 +28,24 @@ final class Canvas2D {
     private var style = Style()
     private var saved: [Style] = []
 
-    /// The fonts pages have given, by the family name they gave them.
-    static var fonts: [String: CTFontDescriptor] = [:]
+    /// A page names faces in load order, so two players can use the same
+    /// family alias for different fonts. Only canvases of one player share it.
+    final class Fonts {
+        private var faces: [String: CTFontDescriptor] = [:]
 
-    init(width: Int, height: Int) {
+        func load(_ url: URL, as family: String) -> Bool {
+            guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor],
+                  let first = descriptors.first else { return false }
+            faces[family] = first
+            return true
+        }
+
+        subscript(_ family: String) -> CTFontDescriptor? { faces[family] }
+    }
+    private let fonts: Fonts
+
+    init(width: Int, height: Int, fonts: Fonts) {
+        self.fonts = fonts
         self.width = width
         self.height = height
         makeContext()
@@ -63,7 +77,7 @@ final class Canvas2D {
         case "lineWidth": style.lineWidth = CGFloat((value as? NSNumber)?.doubleValue ?? 1)
         case "lineJoin": style.lineJoin = value as? String == "round" ? .round : (value as? String == "bevel" ? .bevel : .miter)
         case "globalAlpha": style.alpha = CGFloat((value as? NSNumber)?.doubleValue ?? 1)
-        case "font": style.font = Self.font(from: value as? String ?? "")
+        case "font": style.font = font(from: value as? String ?? "")
         case "textBaseline": style.baseline = value as? String ?? "alphabetic"
         case "textAlign": style.align = value as? String ?? "start"
         case "shadowColor": style.shadowColor = Self.color(value as? String ?? "") ?? CGColor(gray: 0, alpha: 0)
@@ -269,7 +283,7 @@ final class Canvas2D {
     // MARK: Fonts and colors
 
     /// "bold 32px "Name", sans-serif": the size and the first family there is a font for.
-    static func font(from text: String) -> CTFont {
+    func font(from text: String) -> CTFont {
         var size: CGFloat = 10
         if let match = text.range(of: #"([0-9.]+)px"#, options: .regularExpression) {
             size = CGFloat(Double(text[match].dropLast(2)) ?? 10)

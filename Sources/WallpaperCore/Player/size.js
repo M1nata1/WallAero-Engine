@@ -9,7 +9,7 @@
       var shown = Math.max(window.innerWidth * density / ctx.sceneWidth, window.innerHeight * density / ctx.sceneHeight);
       var wanted = Math.max(0.05, Math.min(1, shown || 1));
       var width = Math.max(1, Math.round(ctx.sceneWidth * wanted)), height = Math.max(1, Math.round(ctx.sceneHeight * wanted));
-      if (ctx.sceneTarget && ctx.canvas.width === width && ctx.canvas.height === height) return;
+      if (ctx.sceneTarget && ctx.canvas.width === width && ctx.canvas.height === height && ctx.sceneTarget.hdr === ctx.hdrEnabled()) return;
       var again = !!ctx.sceneTarget;
       ctx.scale = wanted;
       ctx.canvas.width = width;
