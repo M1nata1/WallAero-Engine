@@ -24,6 +24,7 @@
       "colorBlendMode": 0,
       "alignment": "center",
       "solid": true,
+      "disablepropagation": false,
       "copybackground": true,
       "clampuvs": false,
       "queuemode": "sequential"
@@ -111,20 +112,28 @@
       },
       "initializers": {
         "lifetimerandom": {
-          "min": 1,
+          "min": 0,
           "max": 1
         },
         "sizerandom": {
-          "min": 20,
-          "max": 20
+          "min": 5,
+          "max": 50
         },
         "alpharandom": {
-          "min": 1,
+          "min": 0.05,
           "max": 1
         },
         "velocityrandom": {
-          "min": 0,
-          "max": 0
+          "min": [
+            -32,
+            -32,
+            0
+          ],
+          "max": [
+            32,
+            32,
+            0
+          ]
         },
         "rotationrandom": {
           "min": 0,
@@ -135,8 +144,16 @@
           ]
         },
         "angularvelocityrandom": {
-          "min": 0,
-          "max": 0
+          "min": [
+            0,
+            0,
+            -5
+          ],
+          "max": [
+            0,
+            0,
+            5
+          ]
         },
         "turbulentvelocityrandom": {
           "forward": [
@@ -148,12 +165,29 @@
           "scale": 1,
           "speedmin": 100,
           "speedmax": 250,
-          "timescale": 1
+          "timescale": 1,
+          "phasemin": 0,
+          "phasemax": 0.1,
+          "right": [
+            1,
+            0,
+            0
+          ]
         },
         "mapsequencearoundcontrolpoint": {
-          "count": 1,
+          "count": 32,
           "speedmin": 0,
-          "speedmax": 0
+          "speedmax": 0,
+          "axis": [
+            0,
+            0,
+            1
+          ],
+          "controlpoint": 0,
+          "bounds": [
+            0,
+            1
+          ]
         },
         "hsvcolorrandom": {
           "huemin": 0,
@@ -161,15 +195,27 @@
           "saturationmin": 0,
           "saturationmax": 1,
           "valuemin": 0,
-          "valuemax": 1
+          "valuemax": 1,
+          "huesteps": 6
         },
         "mapsequencebetweencontrolpoints": {
-          "count": 2,
+          "count": 32,
           "controlpointstart": 0,
-          "controlpointend": 1
+          "controlpointend": 1,
+          "flags": 0,
+          "arcamount": 0.25,
+          "arcdirection": [
+            0,
+            1,
+            0
+          ],
+          "sizereductionamount": 0.9
         },
         "positionoffsetrandom": {
-          "distance": 0
+          "distance": 100,
+          "scale": 0.001,
+          "timescale": 1,
+          "octaves": 6
         },
         "inheritcontrolpointvelocity": {
           "controlpoint": 0,
@@ -177,7 +223,7 @@
           "max": 1
         },
         "colorrandom": {
-          "min": 255,
+          "min": 0,
           "max": 255
         }
       },
@@ -187,7 +233,10 @@
         "outputrangemin": 0,
         "outputrangemax": 1,
         "inputcontrolpoint0": 0,
-        "inputcontrolpoint1": 1
+        "inputcontrolpoint1": 1,
+        "transforminputscale": 2,
+        "transformoctaves": 4,
+        "flags": 1
       },
       "operator": {
         "starttime": 0,
@@ -195,7 +244,11 @@
         "frequencymin": 0,
         "frequencymax": 10,
         "phasemin": 0,
-        "phasemax": 6.283185307179586
+        "phasemax": 6.283185307179586,
+        "blendinstart": 0,
+        "blendinend": 0,
+        "blendoutstart": 1,
+        "blendoutend": 1
       },
       "operators": {
         "movement": {
@@ -220,7 +273,7 @@
         },
         "colorchange": {
           "startvalue": 1,
-          "endvalue": 1
+          "endvalue": 0
         },
         "oscillatealpha": {
           "scalemin": 0,
@@ -236,14 +289,15 @@
             1,
             0
           ],
-          "scalemin": 1,
-          "scalemax": 1
+          "scalemin": 0,
+          "scalemax": 10,
+          "frequencymax": 5
         },
         "turbulence": {
           "scale": 0.01,
-          "timescale": 1,
-          "speedmin": 100,
-          "speedmax": 200,
+          "timescale": 20,
+          "speedmin": 500,
+          "speedmax": 1000,
           "mask": [
             1,
             1,
@@ -252,16 +306,16 @@
         },
         "controlpointattract": {
           "controlpoint": 0,
-          "scale": 0,
-          "threshold": 0,
+          "scale": 512,
+          "threshold": 512,
           "origin": 0
         },
         "vortex": {
           "controlpoint": 0,
           "offset": 0,
-          "distanceinner": 0,
-          "distanceouter": 0,
-          "speedinner": 0,
+          "distanceinner": 500,
+          "distanceouter": 650,
+          "speedinner": 2500,
           "speedouter": 0,
           "axis": [
             0,
@@ -269,23 +323,14 @@
             1
           ]
         },
-        "remapvalue": {
-          "transforminputscale": 1,
-          "outputrangemin": 0,
-          "outputrangemax": 1,
-          "inputrangemin": 0,
-          "inputrangemax": 1
-        },
         "capvelocity": {
-          "maxspeed": 100,
-          "blendinstart": 0,
-          "blendinend": 0
+          "maxspeed": 100
         },
         "reducemovementnearcontrolpoint": {
           "controlpoint": 0,
-          "distanceinner": 0,
-          "distanceouter": 100,
-          "reductioninner": 1,
+          "distanceinner": 100,
+          "distanceouter": 350,
+          "reductioninner": 100,
           "reductionouter": 0
         },
         "maintaindistancetocontrolpoint": {
@@ -326,7 +371,12 @@
         "speedmax": 0,
         "duration": 0,
         "delay": 0,
-        "flags": 0
+        "flags": 0,
+        "minperiodicdelay": 1,
+        "maxperiodicdelay": 2,
+        "minperiodicduration": 1,
+        "maxperiodicduration": 2,
+        "maxtoemitperperiod": 0
       },
       "system": {
         "maxcount": 100,

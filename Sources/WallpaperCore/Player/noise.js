@@ -155,3 +155,97 @@
     return pixels;
   }
 
+
+  // The particle noise fields use Perlin's fixed permutation. The one-dimensional
+  // field steers new particles, the two-dimensional one offsets their starting
+  // positions, and turbulence samples the three-dimensional field on each axis.
+  var particlePermutation = [
+    151, 160, 137, 91, 90, 15, 131, 13, 201, 95, 96, 53, 194, 233, 7, 225,
+    140, 36, 103, 30, 69, 142, 8, 99, 37, 240, 21, 10, 23, 190, 6, 148,
+    247, 120, 234, 75, 0, 26, 197, 62, 94, 252, 219, 203, 117, 35, 11, 32,
+    57, 177, 33, 88, 237, 149, 56, 87, 174, 20, 125, 136, 171, 168, 68, 175,
+    74, 165, 71, 134, 139, 48, 27, 166, 77, 146, 158, 231, 83, 111, 229, 122,
+    60, 211, 133, 230, 220, 105, 92, 41, 55, 46, 245, 40, 244, 102, 143, 54,
+    65, 25, 63, 161, 1, 216, 80, 73, 209, 76, 132, 187, 208, 89, 18, 169,
+    200, 196, 135, 130, 116, 188, 159, 86, 164, 100, 109, 198, 173, 186, 3, 64,
+    52, 217, 226, 250, 124, 123, 5, 202, 38, 147, 118, 126, 255, 82, 85, 212,
+    207, 206, 59, 227, 47, 16, 58, 17, 182, 189, 28, 42, 223, 183, 170, 213,
+    119, 248, 152, 2, 44, 154, 163, 70, 221, 153, 101, 155, 167, 43, 172, 9,
+    129, 22, 39, 253, 19, 98, 108, 110, 79, 113, 224, 232, 178, 185, 112, 104,
+    218, 246, 97, 228, 251, 34, 242, 193, 238, 210, 144, 12, 191, 179, 162, 241,
+    81, 51, 145, 235, 249, 14, 239, 107, 49, 192, 214, 31, 181, 199, 106, 157,
+    184, 84, 204, 176, 115, 121, 50, 45, 127, 4, 150, 254, 138, 236, 205, 93,
+    222, 114, 67, 29, 24, 72, 243, 141, 128, 195, 78, 66, 215, 61, 156, 180
+  ];
+
+  function noise1Corner(i, x) {
+    var h = particlePermutation[i & 255], t = 1 - x * x;
+    return t * t * t * t * (1 + (h & 7)) * (h & 8 ? -x : x);
+  }
+  function particleNoise1(x) {
+    var i = Math.floor(x);
+    return 0.395 * (noise1Corner(i, x - i) + noise1Corner(i + 1, x - i - 1));
+  }
+
+  function noise2Corner(i, j, x, y, seed) {
+    var t = 0.5 - x * x - y * y;
+    if (t <= 0) return 0;
+    var h = particlePermutation[(i + particlePermutation[(j + (seed || 0)) & 255]) & 255] & 63;
+    // Remapping uses a separate set of gradients for each particle and octave.
+    var swap = seed === undefined ? h >= 4 : (h & 4) !== 0;
+    var u = swap ? y : x, v = swap ? x : y;
+    var slope = seed === undefined ? 2 : 1 + Math.SQRT2;
+    return t * t * t * t * ((h & 1 ? -u : u) + slope * (h & 2 ? -v : v));
+  }
+  function particleNoise2(x, y, seed) {
+    var skew = (x + y) * (Math.sqrt(3) - 1) / 2;
+    var i = Math.floor(x + skew), j = Math.floor(y + skew);
+    var g = (3 - Math.sqrt(3)) / 6, unskew = (i + j) * g;
+    x += unskew - i;
+    y += unskew - j;
+    var a = x > y ? 1 : 0, b = 1 - a;
+    return (seed === undefined ? 45.23065 : 38.28368759) * (
+      noise2Corner(i, j, x, y, seed) +
+      noise2Corner(i + a, j + b, x - a + g, y - b + g, seed) +
+      noise2Corner(i + 1, j + 1, x - 1 + 2 * g, y - 1 + 2 * g, seed));
+  }
+
+  function particleOctaves(x, y, count, seed) {
+    var sum = 0, weight = 1, total = 0;
+    for (var i = 0; i < count; i++) {
+      sum += weight * particleNoise2(x, y, seed === undefined ? undefined : seed + i);
+      total += weight;
+      x *= 2;
+      y *= 2;
+      weight *= 0.5;
+    }
+    return sum / total;
+  }
+
+  function noise3Corner(i, j, k, x, y, z) {
+    var t = 0.6 - x * x - y * y - z * z;
+    if (t <= 0) return 0;
+    var p = particlePermutation, h = p[(i + p[(j + p[k & 255]) & 255]) & 255] % 12;
+    var u = h < 8 ? x : y, v = h < 4 ? y : z;
+    return t * t * t * t * ((h & 1 ? -u : u) + (h & 2 ? -v : v));
+  }
+  function particleNoise3(x, y, z) {
+    var skew = (x + y + z) / 3;
+    var i = Math.floor(x + skew), j = Math.floor(y + skew), k = Math.floor(z + skew);
+    var unskew = (i + j + k) / 6;
+    x += unskew - i;
+    y += unskew - j;
+    z += unskew - k;
+    var a = +(x >= y && x >= z), b = +(y > x && y >= z), c = 1 - a - b;
+    var d = +(x >= y || x >= z), e = +(y > x || y >= z), f = 2 - d - e;
+    // The y == z > x boundary occurs throughout emitters squeezed onto
+    // the X axis. WE leaves the intermediate lattice offsets at zero there.
+    if (y === z && x < y) a = b = c = d = e = f = 0;
+    var middle =
+      noise3Corner(i + a, j + b, k + c, x - a + 1/6, y - b + 1/6, z - c + 1/6) +
+      noise3Corner(i + d, j + e, k + f, x - d + 1/3, y - e + 1/3, z - f + 1/3);
+    // The last corner in Wallpaper Engine uses the gradient at k, even though
+    // its displacement is measured from k + 1.
+    return 32 * (noise3Corner(i, j, k, x, y, z) + middle +
+      noise3Corner(i + 1, j + 1, k, x - 0.5, y - 0.5, z - 0.5));
+  }

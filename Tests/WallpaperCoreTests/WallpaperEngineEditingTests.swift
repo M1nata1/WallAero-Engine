@@ -14,6 +14,32 @@ final class WallpaperEngineEditingTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    func testExportMigratesOnlyUnmodifiedLegacyBlur() throws {
+        let project = root.appendingPathComponent("project")
+        let copy = root.appendingPathComponent("export")
+        let shader = "shaders/effects/wallaero/blur.vert"
+        let fragment = "shaders/effects/wallaero/blur.frag"
+        let legacy = Data(WallpaperEngineEffect.plainVertex.utf8)
+        let custom = Data("// custom shader".utf8)
+        for file in WallpaperEngineEffect.blur.files {
+            let url = project.appendingPathComponent(file.name)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try file.data.write(to: url)
+        }
+        try legacy.write(to: project.appendingPathComponent(shader))
+        try custom.write(to: project.appendingPathComponent(fragment))
+        try FileManager.default.copyItem(at: project, to: copy)
+        try WallpaperEngineEffect.bringUpToDate(in: copy)
+        let updated = try String(contentsOf: copy.appendingPathComponent(shader), encoding: .utf8)
+        XCTAssertTrue(updated.contains("#if VERTICAL"))
+        XCTAssertTrue(updated.contains("gl_Position = vec4(a_Position, 1.0);"))
+        XCTAssertEqual(try Data(contentsOf: project.appendingPathComponent(shader)), legacy)
+        XCTAssertEqual(try Data(contentsOf: copy.appendingPathComponent(fragment)), custom)
+        try custom.write(to: copy.appendingPathComponent(shader))
+        try WallpaperEngineEffect.bringUpToDate(in: copy)
+        XCTAssertEqual(try Data(contentsOf: copy.appendingPathComponent(shader)), custom)
+    }
+
     private func pngFile(width: Int = 30, height: Int = 20) throws -> Data {
         let url = root.appendingPathComponent("picture-\(UUID().uuidString).png")
         try TestMedia.writePNG(to: url, size: CGSize(width: width, height: height))

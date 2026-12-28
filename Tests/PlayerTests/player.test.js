@@ -66,7 +66,7 @@ test('the table of values left unsaid is plain JSON, as the app reads it (Wallpa
   const script = fs.readFileSync(path.join(__dirname, '..', '..', 'Sources', 'WallpaperCore', 'Player', 'defaults.js'), 'utf8');
   const start = script.indexOf('var defaults = ') + 'var defaults = '.length;
   const table = JSON.parse(script.slice(start, script.lastIndexOf(';')));
-  assert.strictEqual(table.particles.operators.turbulence.speedmax, 200);
+  assert.strictEqual(table.particles.operators.turbulence.speedmax, 1000);
   assert.strictEqual(table.particles.emitter.rate, 5);
 });
 
@@ -135,4 +135,30 @@ test('Wallpaper Engine\'s own shaders are translated to GLSL ES 3.00', (t) => {
     count++;
   }
   assert.ok(count > 50, `only ${count} shaders found`);
+});
+
+test('disablepropagation blocks clicks below a solid layer even when it has no script', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const page = vm.createContext({});
+  for (const file of ['values.js', 'script-math.js', 'scene-scripts.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../Sources/WallpaperCore/Player', file), 'utf8'), page);
+  }
+  const layer = () => ({ solid: true, state: {}, size: [100, 100] });
+  const low = layer(), blocker = layer(), high = layer(), clicks = [];
+  blocker.disablepropagation = true;
+  const ctx = {
+    things: [low, blocker, high], sceneWidth: 100, sceneHeight: 100, pointer: [0.5, 0.5],
+    view: () => ({ x: 0, y: 0, zoom: 1 }), spot: () => [0, 0],
+    scripts: [low, high].map(owner => ({ owner, made: { cursorClick: () => clicks.push(owner) } })),
+  };
+  const { tellPointer } = page.makeSceneScripts(ctx);
+  tellPointer('down');
+  tellPointer('up');
+  assert.deepStrictEqual(clicks, [high]);
+  blocker.solid = false;
+  tellPointer('down');
+  tellPointer('up');
+  assert.deepStrictEqual(clicks, [high, low, high]);
 });

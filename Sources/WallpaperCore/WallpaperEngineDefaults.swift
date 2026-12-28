@@ -58,7 +58,9 @@ public enum WallpaperEngineDefaults {
         switch section {
         case "emitter", "system": return particles?[section]?[key]
         case "initializer", "operator":
-            return particles?[section + "s"]?[name ?? ""]?[key] ?? particles?[section]?[key]
+            if name == "remapvalue" || name == "remapinitialvalue", let value = particles?["remapping"]?[key] { return value }
+            let part = name == "vortex_v2" ? "vortex" : name ?? ""
+            return particles?[section + "s"]?[part]?[key] ?? particles?[section]?[key]
         default: return nil
         }
     }

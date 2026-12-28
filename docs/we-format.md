@@ -50,6 +50,24 @@ Last surveyed: 2026-11-19; completed 2026-11-20 on `WallAero-Engine-v-4.1`.
 | 19 | Shader combos and `#if` | — | `glsl.js` | Player | Player (stage 8) |
 | 20 | Scripts: their API, expressions, declared properties | reads what the player found (`WallpaperEngineScriptSetting`) | `scene-scripts.js`, `script-math.js`, `scripts.js` | Player | Player |
 | 21 | Audio response, pointer, parallax, camera paths, fog | — | `hearing.js`, `mouse.js`, `pointer-moves.js`, `camera.js`, `models.js` | Player | Player |
+| 22 | Particle emission, control points, initializers, operators and children | reads the shared defaults for the inspector | `particles.js`, `noise.js` | Player | Player |
+| 23 | Click propagation through solid layers | — | `pictures.js`, `scene-scripts.js` | Player | Player |
+
+### Checking scene playback and export
+
+`node --test Tests/PlayerTests/*.test.js` runs the particle simulation with a fixed random
+source and no GPU. The reference values in `particles.test.js` come from Wallpaper Engine
+2.8.42. A test material encoded particle attributes in pixel colors. Separate columns held
+different ages, measured using rotation at one radian per second. The shader sees half the
+size specified by `sizerandom`. Both remap operators use this smaller unit. Age-based
+operators read the age before the step and the shader sees the updated position.
+
+For the reverse direction, run `WALLAERO_EFFECT_DEMO="$PWD/.build/we-effects" swift test --filter WallpaperEngineEffectDemo`.
+The test recreates that directory. Open the resulting `project/project.json` in Wallpaper
+Engine. The first tile of the second row should have a blurred white stripe. Its first
+pass writes clip-space corners into the temporary buffer. The vertical pass applies the
+layer transform. The folder and ZIP exporters both migrate the original blur vertex shader
+in the copy. The editor keeps any shader the author has modified.
 
 ## Not a scene rule
 

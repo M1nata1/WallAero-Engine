@@ -259,6 +259,8 @@
       numbersOf('parallaxDepth', 'parallax', Vec2, 1);
       plainOf('alpha', function () { return thing.state.alpha[0]; }, function (value) { thing.state.alpha = [Number(value) || 0]; });
       plainOf('visible', function () { return thing.state.visible; }, function (value) { thing.state.visible = !!value; });
+      plainOf('solid', function () { return thing.solid; }, function (value) { thing.solid = !!value; });
+      plainOf('disablepropagation', function () { return thing.disablepropagation; }, function (value) { thing.disablepropagation = !!value; });
       plainOf('name', function () { return thing.name; }, function () {});
       plainOf('text', function () { return thing.state.text; }, function (value) { thing.state.text = String(value); });
       plainOf('pointsize', function () { return (thing.state.pointsize || [0])[0]; }, function (value) {
@@ -869,6 +871,18 @@
     // object it belongs to.
     function tellPointer(kind) {
       var world = inputObject.cursorWorldPosition;
+      // A solid layer can intercept clicks even without scripts of its own.
+      // Use drawing order, independent of the order in which scripts loaded.
+      var blocker = -1;
+      if (kind === 'down' || kind === 'up') {
+        for (var i = things.length - 1; i >= 0; i--) {
+          var layer = things[i];
+          if (layer.disablepropagation && layer.solid && spot(layer, world.x, world.y)) {
+            blocker = i;
+            break;
+          }
+        }
+      }
       ctx.scripts.slice().forEach(function (script) {
         var made = script.made;
         var thing = script.owner;
@@ -879,6 +893,10 @@
         if (over !== !!script.over) {
           script.over = over;
           call(script, over ? 'cursorEnter' : 'cursorLeave', event);
+        }
+        if (blocker >= 0 && things.indexOf(thing) < blocker) {
+          if (kind === 'up') script.held = false;
+          return;
         }
         if (!over && !(kind === 'up' && script.held)) return;
         if (kind === 'move') call(script, 'cursorMove', event);

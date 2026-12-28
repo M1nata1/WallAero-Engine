@@ -297,7 +297,7 @@
         case 'lifetimerandom':
           least = number(said.min, standard.initializers.lifetimerandom.min);
           most = number(said.max, standard.initializers.lifetimerandom.max);
-          return function (particle) { particle.life = Math.max(0.01, pick(least, most)); };
+          return function (particle) { particle.life = Math.max(0.001, pick(least, most)); };
         case 'sizerandom':
           least = number(said.min, standard.initializers.sizerandom.min);
           most = number(said.max, standard.initializers.sizerandom.max);
@@ -315,11 +315,8 @@
             particle.vz += pick(least[2], most[2]);
           };
         case 'colorrandom':
-          // One end said alone stands for both: a system that says only `max: "0 0 0"` makes
-          // black particles in Wallpaper Engine (3598808038's dark vapor), one that says only
-          // `min` white ones; neither said, white.
-          least = color(isSet(said.min) ? said.min : said.max, standard.initializers.colorrandom.min);
-          most = color(isSet(said.max) ? said.max : said.min, standard.initializers.colorrandom.max);
+          least = color(said.min, standard.initializers.colorrandom.min);
+          most = color(said.max, standard.initializers.colorrandom.max);
           return function (particle) {
             // One of the colors between the two, not each part of it on its own.
             var share = pick(0, 1);
@@ -338,43 +335,81 @@
           most = numbers(said.max, 3, standard.initializers.angularvelocityrandom.max)[2];
           return function (particle) { particle.spin = pick(least, most); };
         case 'turbulentvelocityrandom':
-          // A speed in a direction that wanders around `forward`, the more the larger the scale.
-          var forward = numbers(said.forward, 3, standard.initializers.turbulentvelocityrandom.forward);
-          // `offset` turns the way it goes, in radians: leaves at 3 fall where embers at −0.5 rise
-          // (measured on Wallpaper Engine's own video of "Anime lake at night").
-          var heading = Math.atan2(forward[1], forward[0]) + number(said.offset, standard.initializers.turbulentvelocityrandom.offset);
-          var spread = number(said.scale, standard.initializers.turbulentvelocityrandom.scale) * Math.PI / 2;
-          least = number(said.speedmin, standard.initializers.turbulentvelocityrandom.speedmin);
-          most = number(said.speedmax, standard.initializers.turbulentvelocityrandom.speedmax);
+          var tv = standard.initializers.turbulentvelocityrandom;
+          var forward = numbers(said.forward, 3, tv.forward), right = numbers(said.right, 3, tv.right);
+          var heading = number(said.offset, tv.offset), spread = number(said.scale, tv.scale) * Math.PI;
+          var tempo = number(said.timescale, tv.timescale);
+          var early = number(said.phasemin, tv.phasemin), late = number(said.phasemax, tv.phasemax);
+          least = number(said.speedmin, tv.speedmin);
+          most = number(said.speedmax, tv.speedmax);
+          // Rotate forward about the normal to the forward/right plane.
+          var ax = right[1] * forward[2] - right[2] * forward[1];
+          var ay = right[2] * forward[0] - right[0] * forward[2];
+          var az = right[0] * forward[1] - right[1] * forward[0];
+          var norm = Math.hypot(ax, ay, az) || 1;
           return function (particle) {
-            // In a rope, one particle after another makes one line: each wanders as the one made
-            // just before it did, a little further on, so the line bends rather than frays.
-            var where = system.rope ? 0 : particle.seed * 50;
-            var wander = (smoothNoise(system.age * number(said.timescale, standard.initializers.turbulentvelocityrandom.timescale) * 2, where, 256, 11) - 0.5) * 2 * spread;
-            var speed = mix(least, most, Math.random());
-            particle.vx += Math.cos(heading + wander) * speed;
-            particle.vy += Math.sin(heading + wander) * speed;
+            var angle = heading + spread * particleNoise1(system.age * tempo + pick(early, late));
+            var speed = pick(least, most);
+            var c = Math.cos(angle) * speed, t = Math.sin(angle) * speed / norm;
+            particle.vx += forward[0] * c + (ay * forward[2] - az * forward[1]) * t;
+            particle.vy += forward[1] * c + (az * forward[0] - ax * forward[2]) * t;
+            particle.vz += forward[2] * c + (ax * forward[1] - ay * forward[0]) * t;
           };
         case 'mapsequencearoundcontrolpoint':
-          // One particle after another is sent off a step further round: so many to a turn.
-          var toTurn = Math.max(1, Math.round(number(said.count, standard.initializers.mapsequencearoundcontrolpoint.count)));
-          var offLeast = numbers(said.speedmin, 3, standard.initializers.mapsequencearoundcontrolpoint.speedmin), offMost = numbers(said.speedmax, 3, standard.initializers.mapsequencearoundcontrolpoint.speedmax);
+          var ring = standard.initializers.mapsequencearoundcontrolpoint;
+          var toTurn = Math.max(1, number(said.count, ring.count));
+          var about = number(said.controlpoint, ring.controlpoint), bounds = numbers(said.bounds, 2, ring.bounds);
+          var normal = numbers(said.axis, 3, ring.axis), length = Math.hypot(normal[0], normal[1], normal[2]) || 1;
+          var nx = normal[0] / length, ny = normal[1] / length, nz = normal[2] / length;
+          var offLeast = numbers(said.speedmin, 3, ring.speedmin), offMost = numbers(said.speedmax, 3, ring.speedmax);
+          var mirror = key(said.limitbehavior || 'repeat') === 'mirror';
           return function (particle) {
-            var turn = ((particle.id - 1) % toTurn) / toTurn * Math.PI * 2;
+            var step = particle.sequence % toTurn;
+            if (mirror && Math.floor(particle.sequence / toTurn) % 2) step = toTurn - 1 - step;
+            var turn = mix(bounds[0], bounds[1], step / toTurn) * Math.PI * 2;
+            var c = Math.cos(turn), t = Math.sin(turn), center = system.pointAt(about);
+            var x = particle.x - center[0], y = particle.y - center[1], z = particle.z - center[2];
+            var dot = (nx * x + ny * y + nz * z) * (1 - c);
+            // Rotate the starting position around the control point, preserving
+            // the component parallel to the axis.
+            var rx = x * c + (ny * z - nz * y) * t + nx * dot;
+            var ry = y * c + (nz * x - nx * z) * t + ny * dot;
+            var rz = z * c + (nx * y - ny * x) * t + nz * dot;
+            particle.x = center[0] + rx;
+            particle.y = center[1] + ry;
+            particle.z = center[2] + rz;
+            // Local X is tangent, Y radial, Z along the axis.
+            var tx = ry * nz - rz * ny, ty = rz * nx - rx * nz, tz = rx * ny - ry * nx;
+            var radius = Math.hypot(tx, ty, tz);
+            if (radius < 1e-8) {
+              // A point on the axis still emits in a rotating direction.
+              tx = nz; ty = 0; tz = -nx;
+              if (!tx && !tz) tx = 1;
+              radius = Math.hypot(tx, ty, tz);
+              var oldX = tx;
+              tx = oldX * c + ny * tz * t;
+              ty = (nz * oldX - nx * tz) * t;
+              tz = tz * c - ny * oldX * t;
+            }
             var share = Math.random();
-            var x = mix(offLeast[0], offMost[0], share), y = mix(offLeast[1], offMost[1], share);
-            particle.vx += x * Math.cos(turn) - y * Math.sin(turn);
-            particle.vy += x * Math.sin(turn) + y * Math.cos(turn);
-            particle.vz += mix(offLeast[2], offMost[2], share);
+            var tangent = mix(offLeast[0], offMost[0], share) / radius;
+            var radial = mix(offLeast[1], offMost[1], share) / radius;
+            var axial = mix(offLeast[2], offMost[2], share);
+            particle.vx += tangent * tx + radial * (ny * tz - nz * ty) + axial * nx;
+            particle.vy += tangent * ty + radial * (nz * tx - nx * tz) + axial * ny;
+            particle.vz += tangent * tz + radial * (nx * ty - ny * tx) + axial * nz;
           };
         case 'hsvcolorrandom':
           // A color said as where on the wheel it is, how full and how light: each drawn by itself.
           var hues = [number(said.huemin, standard.initializers.hsvcolorrandom.huemin), number(said.huemax, standard.initializers.hsvcolorrandom.huemax)];
           if (hues[0] > 1.5 || hues[1] > 1.5) hues = [hues[0] / 360, hues[1] / 360];
+          var steps = Math.max(0, Math.floor(number(said.huesteps, standard.initializers.hsvcolorrandom.huesteps)));
           var fullness = [number(said.saturationmin, standard.initializers.hsvcolorrandom.saturationmin), number(said.saturationmax, standard.initializers.hsvcolorrandom.saturationmax)];
           var lightness = [number(said.valuemin, standard.initializers.hsvcolorrandom.valuemin), number(said.valuemax, standard.initializers.hsvcolorrandom.valuemax)];
           return function (particle) {
-            var hue = ((pick(hues[0], hues[1]) % 1) + 1) % 1 * 6;
+            var choice = pick(0, 1);
+            if (steps) choice = Math.floor(choice * steps) / steps;
+            var hue = ((mix(hues[0], hues[1], choice) % 1) + 1) % 1 * 6;
             var full = Math.max(0, Math.min(1, pick(fullness[0], fullness[1]))), light = Math.max(0, Math.min(1, pick(lightness[0], lightness[1])));
             function part(shift) {
               var k = (shift + hue) % 6;
@@ -385,19 +420,28 @@
             particle.blue = part(1);
           };
         case 'mapsequencebetweencontrolpoints':
-          // One particle after another is put a step further along the way from one of the
-          // system's points to another: so many to the way, and then back or from the start.
-          var toWay = Math.max(2, Math.round(number(said.count, standard.initializers.mapsequencebetweencontrolpoints.count)));
-          var wayFrom = number(said.controlpointstart, standard.initializers.mapsequencebetweencontrolpoints.controlpointstart), wayTo = number(said.controlpointend, standard.initializers.mapsequencebetweencontrolpoints.controlpointend);
+          var line = standard.initializers.mapsequencebetweencontrolpoints;
+          var count = number(said.count, line.count), flags = number(said.flags, line.flags);
+          var wayFrom = number(said.controlpointstart, line.controlpointstart), wayTo = number(said.controlpointend, line.controlpointend);
           var back = key(said.limitbehavior || 'repeat') === 'mirror';
+          var arc = number(said.arcamount, line.arcamount), direction = numbers(said.arcdirection, 3, line.arcdirection);
+          var taper = number(said.sizereductionamount, line.sizereductionamount);
           return function (particle) {
-            var step = (particle.id - 1) % (back ? (toWay - 1) * 2 : toWay);
+            var toWay = Math.max(2, Math.round(count * (flags & 16 ? system.countBy : 1)));
+            var index = flags & 32 ? particle.periodIndex : particle.sequence;
+            var step = index % (back ? (toWay - 1) * 2 : toWay);
             if (back && step >= toWay) step = (toWay - 1) * 2 - step;
-            var share = step / (toWay - 1);
+            var share = step / (toWay - 1), curve = 4 * share * (1 - share);
             var here = system.pointAt(wayFrom), there = system.pointAt(wayTo);
-            particle.x = mix(here[0], there[0], share);
-            particle.y = mix(here[1], there[1], share);
-            particle.z = mix(here[2], there[2], share);
+            var dx = there[0] - here[0], dy = there[1] - here[1], dz = there[2] - here[2];
+            var length = Math.hypot(dx, dy, dz);
+            // Preserve the emitter's scatter perpendicular to the line.
+            var along = length ? (particle.x * dx + particle.y * dy + particle.z * dz) / (length * length) : 0;
+            var scatter = flags & 1 ? curve : 1, bend = flags & 8 ? arc * length * curve : 0;
+            particle.x = here[0] + dx * share + (particle.x - along * dx) * scatter + direction[0] * bend;
+            particle.y = here[1] + dy * share + (particle.y - along * dy) * scatter + direction[1] * bend;
+            particle.z = here[2] + dz * share + (particle.z - along * dz) * scatter + direction[2] * bend;
+            if (flags & 4) particle.size *= 1 - taper * (1 - curve);
           };
         case 'colorlist':
           // One of the colors of a list, each as likely as another.
@@ -410,12 +454,14 @@
             particle.blue = chosen[2];
           };
         case 'positionoffsetrandom':
-          // Put somewhere within a distance of where it was made.
-          var within = number(said.distance, standard.initializers.positionoffsetrandom.distance);
+          var offset = standard.initializers.positionoffsetrandom;
+          var within = number(said.distance, offset.distance), scale = number(said.scale, offset.scale);
+          var rate = number(said.timescale, offset.timescale);
+          var octaves = Math.max(1, Math.min(16, Math.floor(number(said.octaves, offset.octaves))));
           return function (particle) {
-            var turn = Math.random() * Math.PI * 2, far = Math.sqrt(Math.random()) * within;
-            particle.x += Math.cos(turn) * far;
-            particle.y += Math.sin(turn) * far;
+            var t = system.age * rate;
+            particle.x += within * particleOctaves(particle.x * scale, t, octaves);
+            particle.y += within * particleOctaves(t, particle.y * scale, octaves);
           };
         case 'inheritcontrolpointvelocity':
           // Sent off with a share of the speed one of the system's points moves at: particles made
@@ -444,86 +490,168 @@
       }
     }
 
-    // A property of a new particle set by something measured: how far it is from one of the
-    // system's points, how far two points are apart, how long the system has run — or chance.
-    function remapping(said, system) {
-      var input = key(said.input || 'random');
-      var from = number(said.inputrangemin, standard.remapping.inputrangemin), to = number(said.inputrangemax, standard.remapping.inputrangemax);
-      var low = numbers(said.outputrangemin, 3, standard.remapping.outputrangemin), high = numbers(said.outputrangemax, 3, standard.remapping.outputrangemax);
-      var how = key(said.operation || 'remap');
-      // What is changed when the scene does not say: the size — Wallpaper Engine's own
-      // lightning preset leaves it unsaid on a beam that narrows towards where it strikes
-      // (inferred; its documentation does not name the default).
-      var output = key(said.output || 'size');
-      var first = number(said.inputcontrolpoint0, standard.remapping.inputcontrolpoint0), second = number(said.inputcontrolpoint1, standard.remapping.inputcontrolpoint1);
-      function measured(particle) {
-        var a, b;
-        if (input === 'distancetocontrolpoint') {
-          a = system.pointAt(first);
-          return Math.sqrt(Math.pow(particle.x - a[0], 2) + Math.pow(particle.y - a[1], 2) + Math.pow(particle.z - a[2], 2));
+    // Initializers and operators use the same conversion. Size in a WE remap
+    // is the radius sent to the shader. The renderer keeps the full diameter.
+    function remapping(said, system, weight) {
+      var spec = standard.remapping, current = !!weight;
+      var input = key(said.input || 'lifetimefraction'), output = key(said.output || 'size');
+      var from = numbers(said.inputrangemin, 3, spec.inputrangemin), to = numbers(said.inputrangemax, 3, spec.inputrangemax);
+      var low = numbers(said.outputrangemin, 3, spec.outputrangemin), high = numbers(said.outputrangemax, 3, spec.outputrangemax);
+      var first = number(said.inputcontrolpoint0, spec.inputcontrolpoint0), second = number(said.inputcontrolpoint1, spec.inputcontrolpoint1);
+      var how = key(said.operation || 'multiply'), way = key(said.transformfunction || 'none');
+      var flags = number(said.flags, spec.flags);
+      var scale = number(said.transforminputscale, spec.transforminputscale);
+      var octaves = Math.max(1, Math.min(16, Math.floor(number(said.transformoctaves, spec.transformoctaves))));
+      var component = key(said.inputcomponent || ''), target = key(said.outputcomponent || '');
+      var size = current ? 'sizeNow' : 'size', alpha = current ? 'alphaNow' : 'alpha';
+      var rgb = current ? ['redNow', 'greenNow', 'blueNow'] : ['red', 'green', 'blue'];
+      var position = ['x', 'y', 'z'], velocity = ['vx', 'vy', 'vz'];
+      var fields = output === 'velocity' ? velocity : output === 'position' ? position : output === 'color' ? rgb : null;
+
+      function measure(p, axis) {
+        var a, b, dx, dy, dz;
+        switch (input) {
+          case 'lifetimefraction': return p.age / p.life;
+          case 'lifetime':
+          case 'maxlifetime': return p.life;
+          case 'size': return p[size] / 2;
+          case 'opacity':
+          case 'alpha': return p[alpha];
+          case 'rotation':
+          case 'angle': return p.angle;
+          case 'angularspeed':
+          case 'angularvelocity': return p.spin;
+          case 'speed': return Math.hypot(p.vx, p.vy, p.vz);
+          case 'particlesystemtime':
+          case 'time': return system.age;
+          case 'layertime':
+          case 'runtime': return number(ctx.time, system.age);
+          case 'timeofday':
+            var now = new Date();
+            return (now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds()) / 86400;
+          case 'position': return p[position[axis]];
+          case 'velocity': return p[velocity[axis]];
+          case 'color': return p[rgb[axis]];
+          case 'layerorigin': return system.layerOrigin()[axis];
+          case 'controlpoint': return system.pointAt(first)[axis];
+          case 'distancetocontrolpoint':
+          case 'deltatocontrolpoint':
+          case 'directiontocontrolpoint':
+            a = system.pointAt(first);
+            var delta = a[axis] - p[position[axis]];
+            if (input === 'deltatocontrolpoint') return delta;
+            var length = Math.hypot(a[0] - p.x, a[1] - p.y, a[2] - p.z);
+            return input === 'directiontocontrolpoint' ? delta / (length || 1) : length;
+          case 'distancebetweencontrolpoints':
+          case 'positionbetweentwocontrolpoints':
+            a = system.pointAt(first);
+            b = system.pointAt(second);
+            dx = b[0] - a[0]; dy = b[1] - a[1]; dz = b[2] - a[2];
+            if (input === 'distancebetweencontrolpoints') return Math.hypot(dx, dy, dz);
+            return ((p.x - a[0]) * dx + (p.y - a[1]) * dy + (p.z - a[2]) * dz) / (dx * dx + dy * dy + dz * dz || 1);
+          default: return 0;
         }
-        if (input === 'distancebetweencontrolpoints') {
-          a = system.pointAt(first);
-          b = system.pointAt(second);
-          return Math.sqrt(Math.pow(a[0] - b[0], 2) + Math.pow(a[1] - b[1], 2) + Math.pow(a[2] - b[2], 2));
+      }
+      function read(p, axis) {
+        if (!component) return measure(p, axis);
+        var index = position.indexOf(component);
+        if (index >= 0) return measure(p, index);
+        var x = measure(p, 0), y = measure(p, 1), z = measure(p, 2);
+        if (component === 'sum') return x + y + z;
+        if (component === 'average') return (x + y + z) / 3;
+        if (component === 'min') return Math.min(x, y, z);
+        if (component === 'max') return Math.max(x, y, z);
+        return x;
+      }
+      function mapped(p, axis) {
+        var span = to[axis] - from[axis];
+        var t = span ? (read(p, axis) - from[axis]) / span : 0;
+        if (flags & 1) t = Math.max(0, Math.min(1, t));
+        var u = t * scale, cycle = u - Math.floor(u);
+        switch (way) {
+          case 'sine': t = 0.5 - 0.5 * Math.cos(u * Math.PI); break;
+          case 'cosine': t = 0.5 + 0.5 * Math.cos(u * Math.PI); break;
+          case 'square': t = cycle < 0.5 ? 0 : 1; break;
+          case 'saw': t = cycle; break;
+          case 'triangle': t = 1 - Math.abs(cycle * 2 - 1); break;
+          case 'simplexnoise':
+          case 'fbmnoise':
+            var seed = Math.floor(p.seed * 256) + axis * 53;
+            t = 0.5 + 0.5 * particleOctaves(u, 0, way === 'fbmnoise' ? octaves : 1, seed);
+            break;
         }
-        if (input === 'particlesystemtime' || input === 'time') return system.age;
-        if (input === 'lifetime') return particle.life;
-        return mix(from, to, Math.random());
+        var value = mix(low[axis], high[axis], t);
+        return flags & 2 ? Math.max(0, Math.min(1, value)) : value;
       }
-      function put(old, value) {
-        return how === 'add' ? old + value : (how === 'multiply' ? old * value : value);
+      function put(old, value, amount) {
+        if (how === 'add') return old + amount * value;
+        if (how === 'subtract') return old - amount * value;
+        return mix(old, how === 'multiply' ? old * value : value, amount);
       }
-      var setters = {
-        color: function (particle, value) {
-          particle.red = put(particle.red, value[0]);
-          particle.green = put(particle.green, value[1]);
-          particle.blue = put(particle.blue, value[2]);
-        },
-        size: function (particle, value) { particle.size = put(particle.size, value[0]); },
-        alpha: function (particle, value) { particle.alpha = put(particle.alpha, value[0]); },
-        lifetime: function (particle, value) { particle.life = Math.max(0.01, put(particle.life, value[0])); },
-        velocity: function (particle, value) {
-          particle.vx = put(particle.vx, value[0]);
-          particle.vy = put(particle.vy, value[1]);
-          particle.vz = put(particle.vz, value[2]);
-        },
-        rotation: function (particle, value) { particle.angle = put(particle.angle, value[2]); },
-        angularvelocity: function (particle, value) { particle.spin = put(particle.spin, value[2]); }
-      };
-      setters.opacity = setters.alpha;
-      setters.angle = setters.rotation;
-      var set = setters[output];
-      if (!set) {
-        note('“' + system.name + '”: a particle\'s “' + String(said.output) + '” set by “' + said.name + '” is not played');
+      if (fields) {
+        return function (p, seconds, share) {
+          var amount = current ? weight(share) : 1;
+          // Read all axes before writing any of them (e.g. velocity to velocity).
+          var x = mapped(p, 0), y = mapped(p, 1), z = mapped(p, 2);
+          if (!target || target === 'x') p[fields[0]] = put(p[fields[0]], x, amount);
+          if (!target || target === 'y') p[fields[1]] = put(p[fields[1]], y, amount);
+          if (!target || target === 'z') p[fields[2]] = put(p[fields[2]], z, amount);
+        };
+      }
+      if (['size', 'opacity', 'alpha', 'speed', 'angle', 'rotation', 'angularvelocity', 'angularspeed', 'maxlifetime', 'lifetime'].indexOf(output) < 0) {
+        note('“' + system.name + '”: particle output “' + output + '” of “' + said.name + '” is not played');
         return null;
       }
-      return function (particle) {
-        var share = to === from ? 0 : Math.max(0, Math.min(1, (measured(particle) - from) / (to - from)));
-        set(particle, [mix(low[0], high[0], share), mix(low[1], high[1], share), mix(low[2], high[2], share)]);
+      return function (p, seconds, share) {
+        var value = mapped(p, 0), amount = current ? weight(share) : 1;
+        switch (output) {
+          case 'size': p[size] = 2 * put(p[size] / 2, value, amount); break;
+          case 'alpha':
+          case 'opacity': p[alpha] = put(p[alpha], value, amount); break;
+          case 'angle':
+          case 'rotation': p.angle = put(p.angle, value, amount); break;
+          case 'angularvelocity':
+          case 'angularspeed': p.spin = put(p.spin, value, amount); break;
+          case 'lifetime':
+          case 'maxlifetime': p.life = Math.max(0.001, put(p.life, value, amount)); break;
+          case 'speed':
+            var speed = Math.hypot(p.vx, p.vy, p.vz);
+            if (!speed) return;
+            var by = Math.max(0, put(speed, value, amount)) / speed;
+            p.vx *= by;
+            p.vy *= by;
+            p.vz *= by;
+            break;
+        }
       };
     }
 
-    // Takes what a particle of a child has from the particle of its parent it goes with: its
-    // color unless another property is said.
-    function inheriting(said) {
-      var what = key(said.input || said.output || 'color');
-      return function (particle, parent) {
-        if (what === 'size') {
-          particle.size = parent.size * (parent.sizeNow || 1);
-        } else if (what === 'alpha' || what === 'opacity') {
-          particle.alpha = parent.alpha * (parent.alphaNow || 1);
-        } else if (what === 'velocity') {
-          particle.vx = parent.vx;
-          particle.vy = parent.vy;
-          particle.vz = parent.vz;
-        } else if (what === 'rotation' || what === 'angle') {
-          particle.angle = parent.angle;
-        } else {
-          particle.red = parent.red * (parent.redNow || 1);
-          particle.green = parent.green * (parent.greenNow || 1);
-          particle.blue = parent.blue * (parent.blueNow || 1);
+    function inheriting(said, current) {
+      var what = key(said.input || (current ? 'setcoloropacity' : 'setcolor'));
+      var property = what.replace(/^(set|add|multiply)/, '');
+      function take(child, parent, field, transient, factor) {
+        var source = transient && parent[field + 'Now'] !== undefined ? field + 'Now' : field;
+        var destination = transient && current ? field + 'Now' : field;
+        var value = parent[source];
+        if (what.indexOf('multiply') === 0) child[destination] *= value * factor;
+        else if (what.indexOf('add') === 0) child[destination] += value;
+        else child[destination] = value;
+      }
+      return function (p, parent) {
+        if (property === 'color' || property === 'coloropacity') {
+          take(p, parent, 'red', true, 1);
+          take(p, parent, 'green', true, 1);
+          take(p, parent, 'blue', true, 1);
         }
+        if (property === 'opacity' || property === 'alpha' || property === 'coloropacity') take(p, parent, 'alpha', true, 1);
+        if (property === 'size') take(p, parent, 'size', true, 0.5);
+        if (property === 'velocity') {
+          take(p, parent, 'vx', false, 1);
+          take(p, parent, 'vy', false, 1);
+          take(p, parent, 'vz', false, 1);
+        }
+        if (property === 'rotation' || property === 'angle') take(p, parent, 'angle', false, 1);
+        if (property === 'angularvelocity') take(p, parent, 'spin', false, 1);
       };
     }
 
@@ -535,39 +663,55 @@
     // What changes a particle as it lives; null for one not known here.
     function operator(said, system) {
       var start = number(said.starttime, standard.operator.starttime), end = number(said.endtime, standard.operator.endtime);
-      // The wave of an oscillation at a moment of a particle's life, from −1 to 1. Each
-      // particle has its own pace and start, drawn once from its own number.
-      function wave(particle, share, salt) {
-        var pace = mix(number(said.frequencymin, standard.operator.frequencymin), number(said.frequencymax, standard.operator.frequencymax), hash(particle.id, salt, 1));
-        var shift = mix(number(said.phasemin, standard.operator.phasemin), number(said.phasemax, standard.operator.phasemax), hash(particle.id, salt, 2));
-        return Math.sin(Math.PI * 2 * pace * share + shift);
+      var fadeStart = number(said.blendinstart, standard.operator.blendinstart), fadeEnd = number(said.blendinend, standard.operator.blendinend);
+      var outStart = number(said.blendoutstart, standard.operator.blendoutstart), outEnd = number(said.blendoutend, standard.operator.blendoutend);
+      function weight(share) {
+        return ramp(share, fadeStart, fadeEnd) * (1 - ramp(share, outStart, outEnd));
+      }
+      var settings = standard.operators[key(said.name)] || {};
+      var frequencyLow = number(said.frequencymin, standard.operator.frequencymin);
+      var frequencyHigh = number(said.frequencymax, number(settings.frequencymax, standard.operator.frequencymax));
+      var phaseLow = number(said.phasemin, standard.operator.phasemin), phaseHigh = number(said.phasemax, standard.operator.phasemax);
+      function frequency(particle, salt) { return mix(frequencyLow, frequencyHigh, hash(particle.id, salt, 1)); }
+      function phase(particle, salt) { return mix(phaseLow, phaseHigh, hash(particle.id, salt, 2)); }
+      function wave(particle, salt) {
+        return hash(particle.id, salt, 3) * (0.5 + 0.5 * Math.sin((particle.age + phase(particle, salt)) * frequency(particle, salt)));
+      }
+      // WE advances position with the accelerated velocity, then applies drag.
+      // For frames longer than 25 ms only the drag interval is compressed.
+      function retention(drag, seconds) {
+        var interval = seconds <= 0.025 ? seconds : 0.025 * Math.pow(40 * seconds, 0.3);
+        return Math.max(0, 1 - drag * interval);
       }
       switch (key(said.name)) {
         case 'movement':
           var gravity = numbers(said.gravity, 3, standard.operators.movement.gravity);
           var drag = number(said.drag, standard.operators.movement.drag);
           return function (particle, seconds) {
-            var keep = Math.max(0, 1 - drag * seconds);
-            var pull = system.speedBy * seconds;
-            particle.vx = (particle.vx + gravity[0] * pull) * keep;
-            particle.vy = (particle.vy + gravity[1] * pull) * keep;
-            particle.vz = (particle.vz + gravity[2] * pull) * keep;
+            var keep = retention(drag, seconds), pull = system.speedBy * seconds;
+            particle.vx += gravity[0] * pull;
+            particle.vy += gravity[1] * pull;
+            particle.vz += gravity[2] * pull;
             particle.x += particle.vx * seconds;
             particle.y += particle.vy * seconds;
             particle.z += particle.vz * seconds;
+            particle.vx *= keep;
+            particle.vy *= keep;
+            particle.vz *= keep;
           };
         case 'angularmovement':
           var force = numbers(said.force, 3, standard.operators.angularmovement.force)[2];
           var slowing = number(said.drag, standard.operators.angularmovement.drag);
           return function (particle, seconds) {
-            particle.spin = (particle.spin + force * seconds) * Math.max(0, 1 - slowing * seconds);
+            particle.spin += force * seconds;
             particle.angle += particle.spin * seconds;
+            particle.spin *= retention(slowing, seconds);
           };
         case 'alphafade':
           var fadeIn = number(said.fadeintime, standard.operators.alphafade.fadeintime), fadeOut = number(said.fadeouttime, standard.operators.alphafade.fadeouttime);
           return function (particle, seconds, share) {
             if (fadeIn > 0 && share < fadeIn) particle.alphaNow *= share / fadeIn;
-            if (fadeOut < 1 && share > fadeOut) particle.alphaNow *= (1 - share) / (1 - fadeOut);
+            else if (fadeOut < 1 && share > fadeOut) particle.alphaNow *= (1 - share) / (1 - fadeOut);
           };
         case 'sizechange':
           var sizeFrom = number(said.startvalue, standard.operators.sizechange.startvalue), sizeTo = number(said.endvalue, standard.operators.sizechange.endvalue);
@@ -579,7 +723,7 @@
           var alphaFrom = number(said.startvalue, standard.operators.alphachange.startvalue), alphaTo = number(said.endvalue, standard.operators.alphachange.endvalue);
           return function (particle, seconds, share) { particle.alphaNow *= mix(alphaFrom, alphaTo, ramp(share, start, end)); };
         case 'colorchange':
-          var colorFrom = color(said.startvalue, standard.operators.colorchange.startvalue), colorTo = color(said.endvalue, standard.operators.colorchange.endvalue);
+          var colorFrom = numbers(said.startvalue, 3, standard.operators.colorchange.startvalue), colorTo = numbers(said.endvalue, 3, standard.operators.colorchange.endvalue);
           return function (particle, seconds, share) {
             var done = ramp(share, start, end);
             particle.redNow *= mix(colorFrom[0], colorTo[0], done);
@@ -588,40 +732,46 @@
           };
         case 'oscillatealpha':
           var alphaLow = number(said.scalemin, standard.operators.oscillatealpha.scalemin), alphaHigh = number(said.scalemax, standard.operators.oscillatealpha.scalemax);
-          return function (particle, seconds, share) { particle.alphaNow *= mix(alphaLow, alphaHigh, 0.5 + 0.5 * wave(particle, share, 31)); };
+          return function (particle, seconds, share) { particle.alphaNow *= mix(1, mix(alphaLow, alphaHigh, wave(particle, 31)), weight(share)); };
         case 'oscillatesize':
           var sizeLow = number(said.scalemin, standard.operators.oscillatesize.scalemin), sizeHigh = number(said.scalemax, standard.operators.oscillatesize.scalemax);
-          return function (particle, seconds, share) { particle.sizeNow *= mix(sizeLow, sizeHigh, 0.5 + 0.5 * wave(particle, share, 37)); };
+          return function (particle, seconds, share) { particle.sizeNow *= mix(1, mix(sizeLow, sizeHigh, wave(particle, 37)), weight(share)); };
         case 'oscillateposition':
           var mask = numbers(said.mask, 3, standard.operators.oscillateposition.mask);
           var swingLow = number(said.scalemin, standard.operators.oscillateposition.scalemin), swingHigh = number(said.scalemax, standard.operators.oscillateposition.scalemax);
           return function (particle, seconds, share) {
-            var swing = mix(swingLow, swingHigh, hash(particle.id, 43, 3)) * wave(particle, share, 41);
-            particle.shiftX += mask[0] * swing;
-            particle.shiftY += mask[1] * swing;
+            // Apply the displacement of this step. An operator faded out leaves
+            // the particle where it is, and an oscillator starts at zero displacement.
+            var f = frequency(particle, 41), t = (particle.age + phase(particle, 41)) * f;
+            var swing = mix(swingLow, swingHigh, hash(particle.id, 43, 3)) * weight(share);
+            var delta = (Math.sin(t) - Math.sin(t - seconds * f)) * swing;
+            particle.x += mask[0] * delta;
+            particle.z += mask[2] * delta;
+            t += particle.seed * Math.PI * 2;
+            particle.y += mask[1] * (Math.sin(t) - Math.sin(t - seconds * f)) * swing;
           };
         case 'turbulence':
-          // A push that changes smoothly from place to place and with time.
-          var grain = number(said.scale, standard.operators.turbulence.scale), pace = number(said.timescale, standard.operators.turbulence.timescale);
-          var pushLow = number(said.speedmin, standard.operators.turbulence.speedmin), pushHigh = number(said.speedmax, standard.operators.turbulence.speedmax);
-          var along = numbers(said.mask, 3, standard.operators.turbulence.mask);
-          return function (particle, seconds) {
-            var push = mix(pushLow, pushHigh, hash(particle.id, 47, 4)) * seconds;
+          var grain = number(said.scale, settings.scale), pace = number(said.timescale, settings.timescale);
+          var pushLow = number(said.speedmin, settings.speedmin), pushHigh = number(said.speedmax, settings.speedmax);
+          var along = numbers(said.mask, 3, settings.mask);
+          return function (particle, seconds, share) {
+            var push = mix(pushLow, pushHigh, hash(particle.id, 47, 4)) * seconds * weight(share);
             var at = system.age * pace;
-            particle.vx += along[0] * push * (smoothNoise(particle.x * grain + at, particle.y * grain, 4096, 5) - 0.5) * 2;
-            particle.vy += along[1] * push * (smoothNoise(particle.x * grain, particle.y * grain + at, 4096, 6) - 0.5) * 2;
+            var x = (particle.x + at) * grain, y = (particle.y + at) * grain, z = (particle.z + at) * grain;
+            if (along[0]) particle.vx += along[0] * push * particleNoise3(x, y, z);
+            if (along[1]) particle.vy += along[1] * push * particleNoise3(z, x, y);
+            if (along[2]) particle.vz += along[2] * push * particleNoise3(y, z, x);
           };
         case 'controlpointattract':
           // Pulled toward one of the system's points, or pushed from it, while nearer to it
           // than the threshold.
           var toward = number(said.controlpoint, standard.operators.controlpointattract.controlpoint), pull = number(said.scale, standard.operators.controlpointattract.scale), reach = number(said.threshold, standard.operators.controlpointattract.threshold);
-          var beside = numbers(said.origin, 3, standard.operators.controlpointattract.origin);
-          return function (particle, seconds) {
+          return function (particle, seconds, share) {
             var point = system.pointAt(toward);
-            var dx = point[0] + beside[0] - particle.x, dy = point[1] + beside[1] - particle.y, dz = point[2] + beside[2] - particle.z;
+            var dx = point[0] - particle.x, dy = point[1] - particle.y, dz = point[2] - particle.z;
             var far = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (far < 0.0001 || (reach > 0 && far > reach)) return;
-            var by = pull * seconds / far;
+            if (far < 0.0001 || far >= reach) return;
+            var by = pull * (1 - far / reach) * seconds * weight(share) / far;
             particle.vx += dx * by;
             particle.vy += dy * by;
             particle.vz += dz * by;
@@ -630,88 +780,32 @@
         case 'vortex':
           // Swept round one of the system's points: fastest within the inner distance, less
           // and less up to the outer one.
-          var about = number(said.controlpoint, standard.operators.vortex.controlpoint), swirlAt = numbers(said.offset, 3, standard.operators.vortex.offset);
+          var about = number(said.controlpoint, standard.operators.vortex.controlpoint), swirlAt = numbers(key(said.name) === 'vortex' ? said.offset : undefined, 3, standard.operators.vortex.offset);
           var inner = number(said.distanceinner, standard.operators.vortex.distanceinner), outer = number(said.distanceouter, standard.operators.vortex.distanceouter);
           var swiftest = number(said.speedinner, standard.operators.vortex.speedinner), slowest = number(said.speedouter, standard.operators.vortex.speedouter);
-          var handed = numbers(said.axis, 3, standard.operators.vortex.axis)[2] < 0 ? -1 : 1;
+          var axis = numbers(said.axis, 3, standard.operators.vortex.axis);
+          var axisLength = Math.hypot(axis[0], axis[1], axis[2]) || 1;
+          var cylinder = (number(said.flags, 0) & 1) !== 0;
           return function (particle, seconds) {
             var point = system.pointAt(about);
-            var dx = particle.x - point[0] - swirlAt[0], dy = particle.y - point[1] - swirlAt[1];
-            var far = Math.sqrt(dx * dx + dy * dy);
+            var dx = particle.x - point[0] - swirlAt[0], dy = particle.y - point[1] - swirlAt[1], dz = particle.z - point[2] - swirlAt[2];
+            var tx = dy * axis[2] - dz * axis[1], ty = dz * axis[0] - dx * axis[2], tz = dx * axis[1] - dy * axis[0];
+            var far = cylinder ? Math.hypot(tx, ty, tz) / axisLength : Math.hypot(dx, dy, dz);
             if (far < 0.0001) return;
-            var out = outer > inner ? Math.max(0, Math.min(1, (far - inner) / (outer - inner))) : (far > outer ? 1 : 0);
-            var by = mix(swiftest, slowest, out) * seconds * handed / far;
-            particle.vx -= dy * by;
-            particle.vy += dx * by;
+            var by = mix(swiftest, slowest, ramp(far, inner, outer)) * seconds / (far * axisLength);
+            particle.vx += tx * by;
+            particle.vy += ty * by;
+            particle.vz += tz * by;
           };
         case 'remapvalue':
-          // One of a particle's properties follows a wave or a smooth wandering along its life,
-          // between two values. Each particle wanders its own way.
-          var remapped = key(said.output || '');
-          var way = key(said.transformfunction || 'linear');
-          var grain = number(said.transforminputscale, standard.operators.remapvalue.transforminputscale);
-          var lowest = numbers(said.outputrangemin, 3, standard.operators.remapvalue.outputrangemin), highest = numbers(said.outputrangemax, 3, standard.operators.remapvalue.outputrangemax);
-          var inFrom = number(said.inputrangemin, standard.operators.remapvalue.inputrangemin), inTo = number(said.inputrangemax, standard.operators.remapvalue.inputrangemax);
-          var how = key(said.operation || 'remap');
-          function wandered(particle, share, axis) {
-            var input = ramp(share, inFrom, inTo) * grain;
-            if (/noise/.test(way)) return smoothNoise(input + particle.seed * 97 + axis * 31.7, particle.seed * 53 + axis * 17.3, 4096, 61 + axis);
-            if (way === 'sine') return 0.5 + 0.5 * Math.sin(input * Math.PI * 2);
-            if (way === 'cosine') return 0.5 + 0.5 * Math.cos(input * Math.PI * 2);
-            if (way === 'square') return input % 1 < 0.5 ? 0 : 1;
-            if (way === 'saw') return ((input % 1) + 1) % 1;
-            if (way === 'triangle') return 1 - Math.abs(((input % 1) + 1) % 1 * 2 - 1);
-            return Math.max(0, Math.min(1, input));
-          }
-          function taken(old, value, seconds) {
-            return how === 'add' ? old + value * seconds : (how === 'multiply' ? old * value : value);
-          }
-          if (remapped === 'velocity') {
-            return function (particle, seconds, share) {
-              particle.vx = taken(particle.vx, mix(lowest[0], highest[0], wandered(particle, share, 0)), seconds);
-              particle.vy = taken(particle.vy, mix(lowest[1], highest[1], wandered(particle, share, 1)), seconds);
-              particle.vz = taken(particle.vz, mix(lowest[2], highest[2], wandered(particle, share, 2)), seconds);
-            };
-          }
-          if (remapped === 'speed') {
-            // How fast it goes the way it goes, as so many times its speed: drops on a window
-            // run down, now quicker, now slower, and stop a while where it comes to nought or
-            // less.
-            return function (particle, seconds, share) {
-              var by = Math.max(0, mix(lowest[0], highest[0], wandered(particle, share, 0)));
-              particle.vx *= by;
-              particle.vy *= by;
-              particle.vz *= by;
-            };
-          }
-          if (remapped === 'size') {
-            return function (particle, seconds, share) { particle.sizeNow *= mix(lowest[0], highest[0], wandered(particle, share, 0)); };
-          }
-          if (remapped === 'alpha' || remapped === 'opacity') {
-            return function (particle, seconds, share) { particle.alphaNow *= mix(lowest[0], highest[0], wandered(particle, share, 0)); };
-          }
-          if (remapped === 'color') {
-            return function (particle, seconds, share) {
-              particle.redNow *= mix(lowest[0], highest[0], wandered(particle, share, 0));
-              particle.greenNow *= mix(lowest[1], highest[1], wandered(particle, share, 1));
-              particle.blueNow *= mix(lowest[2], highest[2], wandered(particle, share, 2));
-            };
-          }
-          if (remapped === 'rotation' || remapped === 'angle') {
-            return function (particle, seconds, share) { particle.angle = taken(particle.angle, mix(lowest[2], highest[2], wandered(particle, share, 2)), seconds); };
-          }
-          if (remapped === 'angularvelocity') {
-            return function (particle, seconds, share) { particle.spin = taken(particle.spin, mix(lowest[2], highest[2], wandered(particle, share, 2)), seconds); };
-          }
-          note('“' + system.name + '”: a particle\'s “' + String(said.output) + '” changed by “remapvalue” is not played');
-          return null;
+          return remapping(said, system, weight);
         case 'capvelocity':
           // No faster than a speed, from a point of its life on.
-          var fastest = number(said.maxspeed, standard.operators.capvelocity.maxspeed), capFrom = number(said.blendinstart, standard.operators.capvelocity.blendinstart), capTo = number(said.blendinend, standard.operators.capvelocity.blendinend);
+          var fastest = number(said.maxspeed, standard.operators.capvelocity.maxspeed);
           return function (particle, seconds, share) {
             var speed = Math.sqrt(particle.vx * particle.vx + particle.vy * particle.vy + particle.vz * particle.vz);
             if (speed <= fastest || speed < 0.000001) return;
-            var by = mix(1, fastest / speed, ramp(share, capFrom, capTo));
+            var by = mix(1, fastest / speed, weight(share));
             particle.vx *= by;
             particle.vy *= by;
             particle.vz *= by;
@@ -733,12 +827,12 @@
         case 'maintaindistancetocontrolpoint':
           // Kept at a distance from one of the system's points: drawn back to it from either side.
           var keptFrom = number(said.controlpoint, standard.operators.maintaindistancetocontrolpoint.controlpoint), keptAt = number(said.distance, standard.operators.maintaindistancetocontrolpoint.distance), firm = number(said.variablestrength, standard.operators.maintaindistancetocontrolpoint.variablestrength);
-          return function (particle, seconds) {
+          return function (particle, seconds, share) {
             var point = system.pointAt(keptFrom);
             var dx = particle.x - point[0], dy = particle.y - point[1], dz = particle.z - point[2];
             var far = Math.sqrt(dx * dx + dy * dy + dz * dz);
             if (far < 0.0001) return;
-            var by = (keptAt - far) / far * Math.min(1, firm * seconds);
+            var by = (keptAt - far) / far * Math.min(1, firm * seconds) * weight(share);
             particle.x += dx * by;
             particle.y += dy * by;
             particle.z += dz * by;
@@ -792,7 +886,7 @@
           return collision(said, system);
         case 'inheritvaluefromevent':
           // A child's particle that goes with one of its parent's keeps taking after it.
-          var takingNow = inheriting(said);
+          var takingNow = inheriting(said, true);
           return function (particle) {
             var parent = particle.from && (particle.from.host || particle.from.source);
             if (parent) takingNow(particle, parent);
@@ -821,7 +915,7 @@
         particle.x += n[0] * under;
         particle.y += n[1] * under;
         particle.z += n[2] * under;
-        if (behavior === 'kill' || behavior === 'die') {
+        if (behavior === 'delete' || behavior === 'kill' || behavior === 'die') {
           particle.age = particle.life;
           return;
         }
@@ -1008,26 +1102,34 @@
       if (['static', 'eventfollow', 'eventspawn', 'eventdeath'].indexOf(kind) < 0) kind = 'static';
       system.kind = kind;
       system.children = [];
-      // A child may be given a count of its own; one that goes with its parent's particles has
-      // that many for each of them.
-      var ownMost = entry && isSet(entry.maxcount) ? number(entry.maxcount, standard.system.maxcount) : number(said.maxcount, standard.system.maxcount);
+      // A child's maxcount limits concurrent instances. Each has its own
+      // particle budget, from the referenced system's file.
+      var ownMost = Math.max(0, Math.floor(number(said.maxcount, standard.system.maxcount)));
+      var limit = entry ? Math.floor(number(entry.maxcount, 0)) : 0;
+      var probability = entry ? number(entry.probability, 1) : 1;
+      var systemFlags = number(said.flags, standard.system.flags);
       // Where a child stands on its parent's place, and the way back from there.
-      var offset = entry ? matrixOf(numbers(entry.origin, 3, 0), numbers(entry.angles, 3, 0).map(function (angle) { return angle * Math.PI / 180; }),
-                                    numbers(entry.scale, 3, 1)) : null;
+      var offset = entry ? matrixOf(numbers(entry.origin, 3, 0), numbers(entry.angles, 3, 0), numbers(entry.scale, 3, 1)) : null;
       function placement(whole) {
-        var up = standing(thing, whole);
+        var up = entry ? system.parentSystem.placement(whole) : standing(thing, whole);
         return offset ? { matrix: times(up.matrix, offset), alpha: up.alpha, above: up.above, visible: up.visible } : up;
       }
+      system.placement = placement;
+      system.layerOrigin = function () {
+        var matrix = placement(true).matrix;
+        return [matrix[12], matrix[13], matrix[14]];
+      };
       function ownPoint(x, y, z) {
         if (!offset) return [x, y, z];
         var area = offset[0] * offset[5] - offset[4] * offset[1];
         if (Math.abs(area) < 1e-9) return null; // a child made of no size is not seen
-        var dx = x - offset[12], dy = y - offset[13];
-        return [(dx * offset[5] - dy * offset[4]) / area, (dy * offset[0] - dx * offset[1]) / area, z - offset[14]];
+        // An event adds its position to the child's translated origin.
+        // Invert the linear part only, so the child's own offset survives.
+        return [(x * offset[5] - y * offset[4]) / area, (y * offset[0] - x * offset[1]) / area, offset[10] ? z / offset[10] : 0];
       }
       // Whether particles stay where they were made when what made them moves on, as a trail
       // does; a glow that goes with a particle moves along with it.
-      var stays = (number(said.flags, standard.system.flags) & 1) !== 0;
+      var stays = (systemFlags & 1) !== 0;
       system.moving = true;
       system.age = 0;
       system.particles = [];
@@ -1053,24 +1155,21 @@
       system.depthTest = key(String(material.depthtest || 'enabled')) !== 'disabled';
       system.bright = number((material.constantshadervalues || {}).ui_editor_properties_overbright, 1);
       // Further away is smaller: the particles have depth, and are drawn as seen by an eye.
-      system.perspective = (number(said.flags, standard.system.flags) & 4) !== 0;
+      system.perspective = (systemFlags & 4) !== 0;
       // What the scene changes of the particles where it uses them; a setting of the
       // wallpaper may stand behind each, and the editor may change each.
       system.settle = function () {
         over = thing.said.instanceoverride || {};
-        // None at all when the scene says so.
-        // Wallpaper Engine's reference: count is the "factor to control emission rate", rate the
-        // "factor to control simulation rate", speed the factor of "initial velocity and forces".
-        // With only the room cut, a system short of it spends it at once and waits for all of
-        // it to die, and its particles come in waves.
-        system.countBy = Math.max(0, number(firstOf(overNow('count')), 1));
-        system.each = Math.min(20000, Math.round(ownMost * system.countBy));
-        system.most = kind === 'static' ? system.each : Math.min(20000, system.each * Math.max(1, system.owner ? system.owner.most : 1));
+        // The count override changes the emission rate. maxcount stays fixed.
+        system.countBy = systemFlags & 32 ? 1 : Math.max(0, number(firstOf(overNow('count')), 1));
+        system.each = Math.min(20000, ownMost);
+        var copies = kind === 'static' ? 1 : limit > 0 ? limit : Math.max(1, system.parentSystem.most);
+        system.most = Math.min(20000, system.each * copies);
         system.pace = Math.max(0, number(firstOf(overNow('rate')), 1));
-        system.sizeBy = number(firstOf(overNow('size')), 1);
+        system.sizeBy = systemFlags & 128 ? 1 : number(firstOf(overNow('size')), 1);
         system.alphaBy = number(firstOf(overNow('alpha')), 1);
-        system.speedBy = number(firstOf(overNow('speed')), 1);
-        system.lifeBy = number(firstOf(overNow('lifetime')), 1);
+        system.speedBy = systemFlags & 16 ? 1 : number(firstOf(overNow('speed')), 1);
+        system.lifeBy = systemFlags & 64 ? 1 : number(firstOf(overNow('lifetime')), 1);
         system.tint = [1, 1, 1];
         // The color the scene gives is the particles' color, whatever the system would have
         // given them and however it would have changed it as they live: a fire that burns
@@ -1082,44 +1181,42 @@
         // version 5; 2981249186's violet fog, version 1, 0.37 0.26 0.69, is 35 18 121, and
         // 3598808038's calm fog, version 5, is not darkened).
         var colorn = overNow('colorn');
-        system.recolorGiven = colorn !== undefined ? (Array.isArray(colorn) ? colorn.slice(0, 3) : color(colorn, 1)) : (over.color !== undefined ? color(over.color, 255) : null);
+        system.recolorGiven = systemFlags & 8 ? null : colorn !== undefined ? (Array.isArray(colorn) ? colorn.slice(0, 3) : color(colorn, 1)) : (over.color !== undefined ? color(over.color, 255) : null);
         var squared = system.picksColor && sceneVersion < 5;
         system.recolor = system.recolorGiven ? system.recolorGiven.map(function (part) { return squared ? part * part : part; }) : null;
       };
       // The color of a particle as it is drawn.
       system.colorOf = function (particle, state) {
-        var own = system.recolor || [particle.red * particle.redNow, particle.green * particle.greenNow, particle.blue * particle.blueNow];
+        var own = system.recolor || [particle.redNow, particle.greenNow, particle.blueNow];
         return [own[0] * system.tint[0] * state.color[0], own[1] * system.tint[1] * state.color[1], own[2] * system.tint[2] * state.color[2]];
       };
       system.settle();
       // The points a system's particles are counted from. One may follow the pointer: a
       // system that makes its particles there trails the mouse.
+      var copyPoints = entry && (number(entry.flags, 0) & 1);
+      var firstPoint = entry ? number(entry.controlpointstartindex, 0) : 0;
       var points = (Array.isArray(said.controlpoint) ? said.controlpoint : []).map(function (point) {
         var id = number(point.id, 0);
-        // The scene may put a point of the system somewhere of its own choosing: a place on
-        // the scene, not one counted from the system.
-        var put = over['controlpoint' + id];
-        return { id: id, follows: (number(point.flags, 0) & 1) !== 0, offset: numbers(point.offset, 3, 0),
-                 onScene: put !== undefined && put !== null ? numbers(put, 3, 0) : null };
+        var flags = number(point.flags, 0);
+        return { id: id, follows: (flags & 1) !== 0, world: (flags & 2) !== 0, offset: numbers(point.offset, 3, 0) };
       });
       var pointerThere = [0, 0]; // the pointer, in the system's own coordinates
       function follows(index) {
         return points.some(function (point) { return point.id === index && point.follows; });
       }
       system.pointAt = function (index) {
-        var point = points.filter(function (each) { return each.id === index; })[0];
-        if (!point) return [0, 0, 0];
-        // A script may have put the point somewhere since.
-        var put = (thing.said.instanceoverride || {})['controlpoint' + index];
-        if (put !== undefined && put !== null) point.onScene = numbers(put, 3, 0);
-        if (point.onScene) {
-          var matrix = placement(true).matrix;
-          var area = matrix[0] * matrix[5] - matrix[4] * matrix[1];
-          if (Math.abs(area) < 1e-9) return point.offset;
-          var dx = point.onScene[0] - matrix[12], dy = point.onScene[1] - matrix[13];
-          return [(dx * matrix[5] - dy * matrix[4]) / area, (dy * matrix[0] - dx * matrix[1]) / area, point.onScene[2]];
+        if (copyPoints && index >= firstPoint) {
+          var source = system.parentSystem.particles[index - firstPoint];
+          if (source) return ownPoint(source.x, source.y, source.z) || [0, 0, 0];
         }
-        return point.follows ? [pointerThere[0] + point.offset[0], pointerThere[1] + point.offset[1], point.offset[2]] : point.offset;
+        var point = points.find(function (each) { return each.id === index; });
+        if (!point) return [0, 0, 0];
+        // A script may have moved it. The point flags also apply to overrides.
+        var put = (thing.said.instanceoverride || {})['controlpoint' + index];
+        var at = isSet(put) ? numbers(put, 3, 0) : point.offset;
+        if (point.follows) return [pointerThere[0] + at[0], pointerThere[1] + at[1], at[2]];
+        if (point.world) return system.fromScene(at[0], at[1], at[2]) || at;
+        return at;
       };
       // How fast each of the system's points moves, measured from one step to the next.
       var pointsBefore = {}, pointSpeeds = {};
@@ -1191,6 +1288,7 @@
       }
       var layerEmitters = 0;
       system.emitters = (said.emitter || []).map(function (emitter) {
+        var flags = number(emitter.flags, standard.emitter.flags);
         var fromLayer = key(emitter.name) === 'layerimage';
         return {
           // The picture of the scene it is made over, as the object names it; the n-th such
@@ -1208,7 +1306,13 @@
           lasts: number(emitter.duration, standard.emitter.duration), waits: number(emitter.delay, standard.emitter.delay), owed: 0,
           // Not more than one particle a frame, however many the rate owes: the second of the
           // emitter's flags (Wallpaper Engine's editor: "Limit to one per frame").
-          eachFrame: (number(emitter.flags, standard.emitter.flags) & 2) !== 0,
+          eachFrame: (flags & 2) !== 0,
+          periodic: (flags & 4) !== 0,
+          delayLow: number(emitter.minperiodicdelay, standard.emitter.minperiodicdelay),
+          delayHigh: number(emitter.maxperiodicdelay, standard.emitter.maxperiodicdelay),
+          durationLow: number(emitter.minperiodicduration, standard.emitter.minperiodicduration),
+          durationHigh: number(emitter.maxperiodicduration, standard.emitter.maxperiodicduration),
+          perPeriod: number(emitter.maxtoemitperperiod, standard.emitter.maxtoemitperperiod),
           hears: hearing(emitter)
         };
       });
@@ -1256,23 +1360,39 @@
       // Where the system makes its particles: for most, the one place of the system itself; for
       // a child that goes with its parent's particles, the place of each of them — those it
       // follows, or where one was made or died. `alive`: how many of its particles live.
-      system.instances = kind === 'static' ? [{ at: [0, 0, 0], age: 0, owed: [], burst: [], alive: 0 }] : [];
+      function instanceAt(at) {
+        return { at: at, age: 0, emitters: [], alive: 0, made: 0 };
+      }
+      system.instances = kind === 'static' ? [instanceAt([0, 0, 0])] : [];
 
-      // Something happened to a particle of the parent: it was made, or it died.
       system.event = function (particle) {
-        var at = ownPoint(particle.x + (particle.shiftX || 0), particle.y + (particle.shiftY || 0), particle.z);
-        if (at) system.instances.push({ at: at, age: 0, owed: [], burst: [], alive: 0, source: particle });
+        if ((limit > 0 && system.instances.length >= limit) || (probability < 1 && Math.random() >= probability)) return;
+        var at = ownPoint(particle.x, particle.y, particle.z);
+        if (!at) return;
+        var instance = instanceAt(at);
+        instance.source = particle;
+        system.instances.push(instance);
       };
 
-      // A child that follows the parent's particles makes its particles where each of them is.
       function followParent() {
-        var known = {};
+        var known = {}, next = [];
         system.instances.forEach(function (instance) { known[instance.host.id] = instance; });
-        system.instances = system.owner.particles.map(function (particle) {
-          var instance = known[particle.id] || { host: particle, age: 0, owed: [], burst: [], alive: 0 };
-          instance.at = ownPoint(particle.x + (particle.shiftX || 0), particle.y + (particle.shiftY || 0), particle.z);
-          return instance;
-        }).filter(function (instance) { return instance.at; });
+        system.parentSystem.particles.forEach(function (particle) {
+          if (limit > 0 && next.length >= limit) return;
+          var instance = known[particle.id];
+          if (!instance) {
+            // Decide once for this particle, even when the probability is zero.
+            if (probability < 1) {
+              if (particle.id <= system.lastHost || Math.random() >= probability) return;
+            }
+            instance = instanceAt(null);
+            instance.host = particle;
+          }
+          instance.at = ownPoint(particle.x, particle.y, particle.z);
+          if (instance.at) next.push(instance);
+        });
+        system.lastHost = system.parentSystem.made;
+        system.instances = next;
       }
 
       function room(instance) {
@@ -1285,8 +1405,8 @@
         });
       }
 
-      function make(emitter, instance) {
-        var particle = { id: ++system.made, seed: Math.random(), age: 0, life: 1, size: 20, alpha: 1, red: 1, green: 1, blue: 1,
+      function make(emitter, instance, cycle) {
+        var particle = { id: ++system.made, seed: Math.random(), age: 0, life: 1, size: 1, alpha: 1, red: 1, green: 1, blue: 1,
                          angle: 0, spin: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, from: instance, base: instance.at.slice() };
         var away = [0, 0, 0];
         var axis;
@@ -1341,16 +1461,13 @@
           particle.vy = away[1] / length * speed;
           particle.vz = away[2] / length * speed;
         }
+        particle.sequence = instance.made++;
+        particle.periodIndex = cycle ? cycle.made++ : particle.sequence;
         system.initializers.forEach(function (set) { set(particle); });
         particle.vx *= system.speedBy;
         particle.vy *= system.speedBy;
         particle.vz *= system.speedBy;
-        // The scene's lifetime for its particles: as many times as long for the system it names;
-        // the systems that come with it — a glow round each spark, a ring that grows out of a
-        // circle — live as many times shorter. Measured on Wallpaper Engine's own video of
-        // "Zoltraak": its growing ring comes back every 2 / 0.48 seconds, not 2 × 0.48.
-        if (entry) particle.life /= Math.max(0.01, system.lifeBy);
-        else particle.life *= system.lifeBy;
+        particle.life *= system.lifeBy;
         system.particles.push(particle);
         instance.alive++;
         tell('eventspawn', particle);
@@ -1370,9 +1487,9 @@
         if (steered) system.settle();
         seconds *= system.pace;
         system.age += seconds;
-        if (points.length) measurePoints(seconds);
         if (points.some(function (point) { return point.follows; })) findPointer();
-        if (kind === 'eventfollow' && system.owner) followParent();
+        if (points.length) measurePoints(seconds);
+        if (kind === 'eventfollow') followParent();
         system.instances.forEach(function (instance) {
           instance.age += seconds;
           system.emitters.forEach(function (emitter, index) {
@@ -1381,33 +1498,33 @@
             if (emitter.withPointer && !ctx.pointerSeen) return;
             // A script may have stopped the system making particles.
             if (system.emitting === false) return;
-            if (emitter.burst > 0 && !instance.burst[index]) {
-              instance.burst[index] = true;
-              for (var first = 0; first < emitter.burst && room(instance); first++) make(emitter, instance);
+            var elapsed = instance.age - emitter.waits;
+            if ((kind === 'eventspawn' || kind === 'eventdeath') && !emitter.lasts && elapsed > 1) return;
+            if (emitter.lasts > 0 && elapsed > emitter.lasts) return;
+            // Each copy of a child and each emitter has a separate clock. The
+            // first period starts immediately. Delay is between active periods.
+            var cycle = instance.emitters[index];
+            if (!cycle || (emitter.periodic && elapsed >= cycle.next)) {
+              var start = cycle ? cycle.next : 0;
+              var duration = emitter.periodic ? Math.max(seconds, mix(emitter.durationLow, emitter.durationHigh, Math.random())) : Infinity;
+              var delay = emitter.periodic ? Math.max(0, mix(emitter.delayLow, emitter.delayHigh, Math.random())) : 0;
+              cycle = instance.emitters[index] = { end: start + duration, next: start + duration + delay, made: 0, owed: 0 };
+              cycle.owed = Math.round(emitter.burst * system.countBy);
             }
-            if (emitter.lasts > 0 && instance.age > emitter.waits + emitter.lasts) return;
+            if (elapsed > cycle.end) return;
             var loud = emitter.hears ? emitter.hears() : 1;
-            instance.owed[index] = (instance.owed[index] || 0) + emitter.rate * system.countBy * loud * seconds;
-            if (emitter.eachFrame) instance.owed[index] = Math.min(instance.owed[index], 1);
-            while (instance.owed[index] >= 1) {
-              instance.owed[index] -= 1;
-              if (room(instance)) make(emitter, instance);
-            }
+            cycle.owed += emitter.rate * system.countBy * loud * seconds;
+            var count = Math.floor(cycle.owed);
+            cycle.owed -= count;
+            if (emitter.eachFrame) count = Math.min(count, 1);
+            if (emitter.periodic && emitter.perPeriod > 0) count = Math.min(count, emitter.perPeriod - cycle.made);
+            count = Math.min(count, system.each - instance.alive);
+            for (var i = 0; i < count && room(instance); i++) make(emitter, instance, cycle);
           });
         });
-        // What a particle made or dying started is over once its child has made what it makes:
-        // a burst, or particles for as long as the child says — for a second where it does not.
-        if (kind === 'eventspawn' || kind === 'eventdeath') {
-          system.instances = system.instances.filter(function (instance) {
-            return system.emitters.some(function (emitter) {
-              return instance.age < emitter.waits || (emitter.rate > 0 && instance.age < emitter.waits + (emitter.lasts > 0 ? emitter.lasts : 1));
-            });
-          });
-        }
         var alive = [];
         system.instances.forEach(function (instance) { instance.alive = 0; });
         system.particles.forEach(function (particle) {
-          particle.age += seconds;
           if (particle.age >= particle.life) {
             tell('eventdeath', particle);
             return;
@@ -1422,8 +1539,13 @@
             particle.base = at.slice();
           }
           particle.from.alive++;
-          particle.alphaNow = particle.sizeNow = particle.redNow = particle.greenNow = particle.blueNow = 1;
-          particle.shiftX = particle.shiftY = 0;
+          // Restore the initial values each frame. A remap may set them even
+          // when the initial value was zero, so keep values instead of ratios.
+          particle.alphaNow = particle.alpha;
+          particle.sizeNow = particle.size;
+          particle.redNow = particle.red;
+          particle.greenNow = particle.green;
+          particle.blueNow = particle.blue;
           var share = particle.age / particle.life;
           system.operators.forEach(function (change) { change(particle, seconds, share); });
           if (system.tails) {
@@ -1431,13 +1553,23 @@
             // place at or before the tail's end kept, for the end to be put between the two.
             var path = particle.path || (particle.path = []);
             if (!path.length || system.age - path[path.length - 1][2] >= system.tails / 48) {
-              path.push([particle.x + particle.shiftX, particle.y + particle.shiftY, system.age, particle.z]);
+              path.push([particle.x, particle.y, system.age, particle.z]);
             }
             while (path.length > 1 && system.age - path[1][2] >= system.tails) path.shift();
           }
+          particle.age += seconds;
           alive.push(particle);
         });
         system.particles = alive;
+        // A burst still occupies its child slot until its last particle dies.
+        if (kind === 'eventspawn' || kind === 'eventdeath') {
+          system.instances = system.instances.filter(function (instance) {
+            return instance.alive > 0 || system.emitters.some(function (emitter) {
+              return instance.age < emitter.waits || ((emitter.rate > 0 || emitter.periodic) &&
+                instance.age < emitter.waits + (emitter.lasts > 0 ? emitter.lasts : 1));
+            });
+          });
+        }
       };
 
       // The places a rope trail runs through, the oldest first, the particle itself last, each
@@ -1447,7 +1579,7 @@
       function tailOf(particle) {
         var path = particle.path || [];
         var spots = path.map(function (spot) { return [spot[0], spot[1], spot[3] || 0, spot[2]]; });
-        spots.push([particle.x + particle.shiftX, particle.y + particle.shiftY, particle.z, system.age]);
+        spots.push([particle.x, particle.y, particle.z, system.age]);
         var cut = system.age - system.tails;
         if (spots.length > 1 && spots[0][3] < cut) {
           var a = spots[0], b = spots[1], share = (cut - a[3]) / Math.max(1e-6, b[3] - a[3]);
@@ -1493,10 +1625,10 @@
           out.push(p[0], p[1], p[2], cell ? cell[0] + u * cell[2] : u, cell ? cell[1] + v * cell[3] : v, tint[0], tint[1], tint[2], tint[3]);
         }
         system.particles.slice(0, system.most).forEach(function (particle) {
-          var tint = system.colorOf(particle, state).concat([Math.max(0, particle.alpha * particle.alphaNow * see)]);
+          var tint = system.colorOf(particle, state).concat([Math.max(0, particle.alphaNow * see)]);
           if (!(tint[3] > 0.001)) return;
-          var here = [particle.x + particle.shiftX, particle.y + particle.shiftY, particle.z];
-          var size = particle.size * particle.sizeNow * system.sizeBy * PARTICLE_SIDE;
+          var here = [particle.x, particle.y, particle.z];
+          var size = particle.sizeNow * system.sizeBy * PARTICLE_SIDE;
           var cell = frames ? frames[system.randomFrame
             ? Math.floor(hash(particle.id, 3, 11) * frames.length) % frames.length
             : Math.min(frames.length - 1, Math.floor((((particle.age / particle.life) * system.frameRuns) % 1) * frames.length))] : null;
@@ -1511,7 +1643,7 @@
                                                          model[1] * spot[0] + model[5] * spot[1] + model[9] * spot[2] + model[13],
                                                          model[2] * spot[0] + model[6] * spot[1] + model[10] * spot[2] + model[14], spot[3]]; });
             var rows = [];
-            var half = particle.size * particle.sizeNow * system.sizeBy * wholeScale / 2;
+            var half = particle.sizeNow * system.sizeBy * wholeScale / 2;
             spots.forEach(function (spot, index) {
               var before = spots[Math.max(0, index - 1)], after = spots[Math.min(spots.length - 1, index + 1)];
               var along = [after[0] - before[0], after[1] - before[1], after[2] - before[2]];
@@ -1627,7 +1759,7 @@
                                         : (layer.height || 1) / Math.max(1, layer.width || 1);
         for (var i = 0; i < count; i++) {
           var particle = system.particles[i];
-          var localX = particle.x + particle.shiftX, localY = particle.y + particle.shiftY;
+          var localX = particle.x, localY = particle.y;
           var x = originX + linear[0] * localX + linear[2] * localY;
           var y = originY + linear[1] * localX + linear[3] * localY;
           var near = 1, unseen = false;
@@ -1652,13 +1784,13 @@
           }
           data[at] = x;
           data[at + 1] = y;
-          data[at + 2] = unseen ? 0 : particle.size * particle.sizeNow * system.sizeBy * near * PARTICLE_SIDE;
+          data[at + 2] = unseen ? 0 : particle.sizeNow * system.sizeBy * near * PARTICLE_SIDE;
           data[at + 3] = turned;
           var shade = system.colorOf(particle, state);
           data[at + 4] = shade[0];
           data[at + 5] = shade[1];
           data[at + 6] = shade[2];
-          data[at + 7] = Math.max(0, particle.alpha * particle.alphaNow * see);
+          data[at + 7] = Math.max(0, particle.alphaNow * see);
           // The frame of a sheet it shows: one chosen when it was made, or one after another
           // along its life, as many times over as the system says.
           var cell = frames ? frames[system.randomFrame
@@ -1753,14 +1885,14 @@
           var i;
           for (i = 0; i < count; i++) {
             var particle = system.particles[i];
-            spots.push([particle.x + particle.shiftX, particle.y + particle.shiftY]);
+            spots.push([particle.x, particle.y]);
           }
           // Each point of the band: where it is, how large, its color and how see-through.
           var points = [];
           function pointOf(spot, each) {
             var shade = system.colorOf(each, state);
-            return { spot: spot, size: each.size * each.sizeNow, shade: [shade[0], shade[1], shade[2]],
-                     alpha: Math.max(0, each.alpha * each.alphaNow * see) };
+            return { spot: spot, size: each.sizeNow, shade: [shade[0], shade[1], shade[2]],
+                     alpha: Math.max(0, each.alphaNow * see) };
           }
           for (i = 0; i < count; i++) {
             var here = pointOf(spots[i], system.particles[i]);
@@ -1870,8 +2002,8 @@
               return [matrix[12] - ctx.surface.left + matrix[0] * spot[0] + matrix[4] * spot[1],
                       matrix[13] - ctx.surface.bottom + matrix[1] * spot[0] + matrix[5] * spot[1], spot[3]];
             });
-            var tint = system.colorOf(particle, state).concat([Math.max(0, particle.alpha * particle.alphaNow * see)]);
-            var half = particle.size * particle.sizeNow * wide / 2;
+            var tint = system.colorOf(particle, state).concat([Math.max(0, particle.alphaNow * see)]);
+            var half = particle.sizeNow * wide / 2;
             var first = corners.length;
             spots.forEach(function (spot, index) {
               var before = spots[Math.max(0, index - 1)], after = spots[Math.min(spots.length - 1, index + 1)];
@@ -1916,7 +2048,7 @@
           note('“' + name + '”: its particles ' + childFile + ' are not in the scene');
           return;
         }
-        var made = particleSystem(childFile, { name: name, owner: system, state: thing.state }, thing, child, depth + 1);
+        var made = particleSystem(childFile, { name: name, parentSystem: system, state: thing.state }, thing, child, depth + 1);
         if (made) system.children.push(made);
       });
       var ownStep = system.step, ownDraw = system.draw, ownSettle = system.settle;

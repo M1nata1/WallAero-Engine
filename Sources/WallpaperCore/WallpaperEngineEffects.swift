@@ -99,6 +99,19 @@ public struct WallpaperEngineEffect: Identifiable, Sendable {
     }
 }
 
+extension WallpaperEngineEffect {
+    /// Upgrade only the original two-pass blur in the exported copy. Projects can contain
+    /// locally edited materials and shaders under the same names as the built-in effects.
+    public static func bringUpToDate(in projectFolder: URL) throws {
+        let shader = projectFolder.appendingPathComponent("shaders/effects/wallaero/blur.vert")
+        guard FileManager.default.fileExists(atPath: projectFolder.appendingPathComponent(blur.file).path),
+              shader.resolvingSymlinksInPath().path.hasPrefix(projectFolder.resolvingSymlinksInPath().path + "/"),
+              FileManager.default.fileExists(atPath: shader.path),
+              try Data(contentsOf: shader) == Data(plainVertex.utf8) else { return }
+        try Data(bufferVertex.utf8).write(to: shader, options: .atomic)
+    }
+}
+
 extension WallpaperEngineDocument {
     /// Puts an effect on an object, after its others; its files go into the project if they are
     /// not there yet.
@@ -198,27 +211,42 @@ extension WallpaperEngineEffect {
 
     /// The vertex shader most effects draw with: the object's corners, its picture's place,
     /// and where on the mask that place is.
-    static let plainVertex = """
-    uniform mat4 g_ModelViewProjectionMatrix;
-    #if MASK
-    uniform vec4 g_Texture1Resolution;
-    #endif
+    private static func vertex(position: String) -> String {
+        """
+        uniform mat4 g_ModelViewProjectionMatrix;
+        #if MASK
+        uniform vec4 g_Texture1Resolution;
+        #endif
 
-    attribute vec3 a_Position;
-    attribute vec2 a_TexCoord;
+        attribute vec3 a_Position;
+        attribute vec2 a_TexCoord;
 
-    varying vec4 v_TexCoord;
+        varying vec4 v_TexCoord;
 
-    void main() {
-    \tgl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix);
-    \tv_TexCoord = a_TexCoord.xyxy;
-    #if MASK
-    \tv_TexCoord.zw = vec2(v_TexCoord.x * g_Texture1Resolution.z / g_Texture1Resolution.x,
-    \t\tv_TexCoord.y * g_Texture1Resolution.w / g_Texture1Resolution.y);
-    #endif
+        void main() {
+        \(position)
+        \tv_TexCoord = a_TexCoord.xyxy;
+        #if MASK
+        \tv_TexCoord.zw = vec2(v_TexCoord.x * g_Texture1Resolution.z / g_Texture1Resolution.x,
+        \t\tv_TexCoord.y * g_Texture1Resolution.w / g_Texture1Resolution.y);
+        #endif
+        }
+
+        """
     }
 
-    """
+    private static let placed = "\tgl_Position = mul(vec4(a_Position, 1.0), g_ModelViewProjectionMatrix);"
+    static let plainVertex = vertex(position: placed)
+
+    // For a final blur, Wallpaper Engine supplies the object's matrix to both passes.
+    // The buffer already has clip-space corners. Only the vertical pass places the object.
+    static let bufferVertex = vertex(position: """
+    #if VERTICAL
+    \(placed)
+    #else
+    \tgl_Position = vec4(a_Position, 1.0);
+    #endif
+    """)
 
     /// What every fragment shader of these effects starts with: the picture, and a mask that
     /// says where the effect shows.
@@ -339,7 +367,7 @@ extension WallpaperEngineEffect {
             Pass(shader: "blur", combos: ["VERTICAL": 1], bind: [(name: "_rt_FullCompoBuffer1", index: 0), (name: "previous", index: 2)]),
         ],
         buffers: [(name: "_rt_FullCompoBuffer1", scale: 1)],
-        shaders: ["blur": (plainVertex, """
+        shaders: ["blur": (bufferVertex, """
         // [COMBO] {"material":"ui_editor_properties_vertical","combo":"VERTICAL","type":"options","default":0}
         varying vec4 v_TexCoord;
 

@@ -64,6 +64,7 @@ enum EngineExport {
             number += 1
         }
         try FileManager.default.copyItem(at: model.projectFolder, to: folder)
+        try WallpaperEngineEffect.bringUpToDate(in: folder)
         // The preview the project names: the scene as the editor shows it now.
         let previewName = model.document.project["preview"]?.stringValue ?? "preview.jpg"
         if Archive.staysInside(previewName), let image = await model.preview?.snapshot() {

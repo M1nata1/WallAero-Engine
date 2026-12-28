@@ -41,6 +41,7 @@
                     said: object, state: {}, lives: {}, moving: false };
       // The mouse is told to an object unless the scene says it is not solid.
       thing.solid = flag(object.solid, defaults.object.solid);
+      thing.disablepropagation = flag(object.disablepropagation, defaults.object.disablepropagation);
       var given = numbers(object.size, 2, 0);
       if (given[0] > 0 && given[1] > 0) thing.size = given;
       thing.lives.origin = live(object.origin, 3, unplaced(object), thing);

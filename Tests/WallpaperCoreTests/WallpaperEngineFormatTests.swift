@@ -111,9 +111,12 @@ final class WallpaperEngineReadCheck: XCTestCase {
 /// The player's table of values left unsaid, read by the app (`WallpaperEngineDefaults`).
 final class WallpaperEngineDefaultsTests: XCTestCase {
     func testTheAppReadsThePlayersOwnTable() {
-        XCTAssertEqual(WallpaperEngineDefaults.particle("operator", "turbulence", "speedmax")?.numberValue, 200)
+        XCTAssertEqual(WallpaperEngineDefaults.particle("operator", "turbulence", "speedmax")?.numberValue, 1000)
         XCTAssertEqual(WallpaperEngineDefaults.particle("operator", "turbulence", "starttime")?.numberValue, 0, "what all operators take")
-        XCTAssertEqual(WallpaperEngineDefaults.particle("initializer", "sizerandom", "min")?.numberValue, 20)
+        XCTAssertEqual(WallpaperEngineDefaults.particle("initializer", "sizerandom", "min")?.numberValue, 5)
+        XCTAssertEqual(WallpaperEngineDefaults.particle("operator", "vortex_v2", "distanceinner")?.numberValue, 500)
+        XCTAssertEqual(WallpaperEngineDefaults.particle("operator", "remapvalue", "transforminputscale")?.numberValue, 2)
+        XCTAssertEqual(WallpaperEngineDefaults.particle("initializer", "remapinitialvalue", "flags")?.numberValue, 1)
         XCTAssertEqual(WallpaperEngineDefaults.particle("emitter", "boxrandom", "rate")?.numberValue, 5)
         XCTAssertEqual(WallpaperEngineDefaults.particle("system", nil, "maxcount")?.numberValue, 100)
         XCTAssertEqual(WallpaperEngineDefaults.particle("initializer", "rotationrandom", "max")?.arrayValue?.last?.numberValue ?? 0, 2 * .pi, accuracy: 1e-12)
