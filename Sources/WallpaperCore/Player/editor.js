@@ -287,6 +287,7 @@
         return thing;
       }
       function finish() {
+        if (object.particle) thing.prepareParticles = null;
         var built = null;
         try {
           // As the editor may have changed it meanwhile.
@@ -308,6 +309,8 @@
           (object.model && ctx.scriptModels.has(object.model))) {
         finish();
       } else {
+        // A hidden layer's script may control its emitter before the first draw.
+        if (object.particle) thing.prepareParticles = finish;
         // A picture that is hidden is made ready when it first shows: its files are not
         // loaded and its shaders not made for nothing.
         thing.draw = function () {

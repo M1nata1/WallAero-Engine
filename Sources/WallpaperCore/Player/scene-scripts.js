@@ -5,6 +5,7 @@
 
     var scale180 = 180 / Math.PI;
     ctx.scriptModels = new WeakMap();
+    ctx.steerMotion = steered;
 
     // A value as a script takes it, and back.
     function toScript(script, value) {
@@ -47,7 +48,7 @@
     // Makes a script ready: it is read, and its `init` run. All of them are made ready as the
     // scene starts, in the scene's order and before any of them is run for a frame — one may
     // keep in `shared` what others then use (3737268876's camera, `shared.camera`).
-    function readyScript(script, current) {
+    function readyScript(script, current, pending) {
       if (script.made === undefined) {
         script.made = null;
         try {
@@ -81,7 +82,11 @@
               ctx.dirty = true;
             }
           }
-          call(script, 'applyUserProperties', engineObject.userProperties);
+          if (pending) pending.push(script);
+          else {
+            call(script, 'mediaStatusChanged', { enabled: mediaEnabled });
+            call(script, 'applyUserProperties', engineObject.userProperties);
+          }
         }
       }
       return current;
@@ -312,7 +317,10 @@
       Object.defineProperty(object, 'size', { enumerable: true, get: function () {
         return new Vec2(thing.size ? thing.size[0] : 0, thing.size ? thing.size[1] : 0);
       } });
-      object.getParent = function () { return thing.parent !== undefined && find(thing.parent) ? layerObject(find(thing.parent)) : null; };
+      object.getParent = function () {
+        var parent = thing.parent !== undefined && byID(String(thing.parent));
+        return parent ? layerObject(parent) : null;
+      };
       object.getChildren = function () {
         return things.filter(function (each) { return each.parent !== undefined && String(each.parent) === String(thing.id); }).map(layerObject);
       };
@@ -375,48 +383,51 @@
         thing.scriptAttachment = name;
         ctx.dirty = true;
         changed();
-        return true;
       };
       object.isPlaying = function () { return true; };
-      if (thing.particles) {
+      if (thing.particles || thing.prepareParticles) {
+        function prepare() {
+          if (thing.prepareParticles) thing.prepareParticles();
+          return !!thing.particles;
+        }
         // Particles made at once, as many as said, where the system makes them.
-        object.emitParticles = function (count) { if (thing.emitNow) thing.emitNow(Math.max(0, Math.round(Number(count) || 0))); };
+        object.emitParticles = function (count) { if (prepare()) thing.emitNow(Math.max(0, Math.round(Number(count) || 0))); };
         // A system of particles as its scripts steer it: how many, how fast, how large; where
         // its points are; whether it goes on making particles.
         var override = function () { return thing.said.instanceoverride || (thing.said.instanceoverride = {}); };
+        var instance = object.instance = {};
         ['count', 'rate', 'size', 'alpha', 'lifetime', 'speed'].forEach(function (name) {
-          Object.defineProperty(object.instanceValues || (object.instanceValues = {}), name, {
+          Object.defineProperty(instance, name, {
             enumerable: true,
             get: function () { return number(override()[name], 1); },
-            set: function (value) { override()[name] = Number(value); thing.settle(); ctx.dirty = true; }
+            set: function (value) { override()[name] = Number(value); if (thing.settle) thing.settle(); ctx.dirty = true; }
           });
         });
-        Object.defineProperty(object.instanceValues, 'colorn', {
+        Object.defineProperty(instance, 'colorn', {
           enumerable: true,
           get: function () { var c = thing.recolorGiven || [1, 1, 1]; return new Vec3(c[0], c[1], c[2]); },
-          set: function (value) { override().colorn = String(value); thing.settle(); ctx.dirty = true; }
+          set: function (value) { override().colorn = String(value); if (thing.settle) thing.settle(); ctx.dirty = true; }
         });
-        object.instanceValues.setControlPointPosition = function (index, value) {
+        instance.setControlPointPosition = function (index, value) {
           override()['controlpoint' + Math.round(Number(index) || 0)] = value && typeof value === 'object' ? [value.x, value.y, value.z || 0] : value;
           ctx.dirty = true;
         };
-        object.instanceValues.getControlPointPosition = function (index) {
+        instance.getControlPointPosition = function (index) {
+          if (!prepare()) return new Vec3(0);
           var at = thing.pointAt(Math.round(Number(index) || 0));
           return new Vec3(at[0], at[1], at[2]);
         };
-        object.instanceValues.play = function () { thing.emitting = true; };
-        object.instanceValues.pause = function () { thing.emitting = false; };
-        object.instanceValues.stop = function () { thing.emitting = false; thing.particles = []; ctx.dirty = true; };
-        object.instanceValues.isPlaying = function () { return thing.emitting !== false; };
         [0, 1, 2, 3, 4, 5, 6, 7].forEach(function (index) {
-          Object.defineProperty(object.instanceValues, 'controlpoint' + index, {
+          Object.defineProperty(instance, 'controlpoint' + index, {
             enumerable: true,
-            get: function () { return object.instanceValues.getControlPointPosition(index); },
-            set: function (value) { object.instanceValues.setControlPointPosition(index, value); }
+            get: function () { return instance.getControlPointPosition(index); },
+            set: function (value) { instance.setControlPointPosition(index, value); }
           });
         });
-        object.instance = lenient(object.instanceValues);
-        delete object.instanceValues;
+        object.play = function () { if (prepare()) thing.setParticlePlayback(true, false); };
+        object.pause = function () { if (prepare()) thing.setParticlePlayback(false, false); };
+        object.stop = function () { if (prepare()) thing.setParticlePlayback(false, true); };
+        object.isPlaying = function () { return thing.emitting !== false; };
       }
       if (thing.sound) {
         // A sound, to be started, stopped and made louder or softer.
@@ -434,24 +445,27 @@
         var effect = typeof wanted === 'number' ? effects[wanted] : effects.filter(function (each) { return each.name === wanted; })[0];
         return effect ? effectObject(thing, effect) : null;
       };
-      object.getAnimationLayerCount = function () { return thing.puppet ? thing.puppet.layers.length : 0; };
+      // Resolve on each call. A layer may already have a script handle when
+      // its model is built, or the editor may replace its puppet at runtime.
+      function animationSource() { return thing.modelAnimation || thing.puppet; }
+      object.getAnimationLayerCount = function () {
+        var source = animationSource();
+        return source ? source.layers.length : 0;
+      };
       object.getMaterial = unsteered;
-      // The layers of animation of a picture that bends, and its bones.
       object.getAnimationLayer = function (wanted) {
-        var layer = thing.puppet && thing.puppet.findLayer(wanted);
-        return layer ? thing.puppet.scriptLayer(layer) : unsteered();
+        var source = animationSource(), layer = source && source.findLayer(wanted);
+        return layer ? source.scriptLayer(layer) : (thing.modelAnimation ? null : unsteered());
       };
-      object.createAnimationLayer = function (animation, config) {
-        var layer = thing.puppet && thing.puppet.addLayer(animation, config, false);
-        return layer ? thing.puppet.scriptLayer(layer) : unsteered();
-      };
-      object.playSingleAnimation = function (animation, config) {
-        var layer = thing.puppet && thing.puppet.addLayer(animation, config, true);
-        return layer ? thing.puppet.scriptLayer(layer) : unsteered();
-      };
+      function createAnimation(animation, config, once) {
+        var source = animationSource(), layer = source && source.addLayer(animation, config, once);
+        return layer ? source.scriptLayer(layer) : (thing.modelAnimation ? null : unsteered());
+      }
+      object.createAnimationLayer = function (animation, config) { return createAnimation(animation, config, false); };
+      object.playSingleAnimation = function (animation, config) { return createAnimation(animation, config, true); };
       object.destroyAnimationLayer = function (wanted) {
-        var layer = thing.puppet && thing.puppet.findLayer(wanted);
-        return layer ? thing.puppet.removeLayer(layer) : false;
+        var source = animationSource(), layer = source && source.findLayer(wanted);
+        return layer ? source.removeLayer(layer) : false;
       };
       function boneOf(wanted) { return thing.puppet ? thing.puppet.boneIndex(wanted) : -1; }
       object.getBoneCount = function () { return thing.puppet ? thing.puppet.bones.length : 0; };
@@ -523,9 +537,11 @@
         var index = wanted === undefined || wanted === null ? -1 : boneOf(wanted);
         thing.puppet.bones.forEach(function (bone, at) { if (index < 0 || at === index) thing.puppet.resetSway(bone); });
       };
-      object.getBlendShapeIndex = function () { return -1; };
-      object.getBlendShapeWeight = function () { return 0; };
-      object.setBlendShapeWeight = function () {};
+      object.getBlendShapeIndex = function (name) { return thing.puppet ? thing.puppet.shapeIndex(name) : -1; };
+      object.getBlendShapeWeight = function (wanted) { return thing.puppet ? thing.puppet.shapeWeight(wanted) : 0; };
+      object.setBlendShapeWeight = function (wanted, weight) {
+        if (thing.puppet) thing.puppet.setShapeWeight(wanted, weight);
+      };
       // The points of a picture that bends that other objects hang on.
       function attachmentNames(layer) {
         return layer.attachmentNames || (layer.puppet && layer.puppet.attachmentNames) || [];
@@ -548,7 +564,8 @@
         var found = motionOf(thing, wanted);
         return found ? steered(found) : unsteered();
       };
-      thing.forScripts = lenient(object);
+      // Missing members must be undefined so scripts can test for optional layer APIs.
+      thing.forScripts = object;
       standsFor.set(thing.forScripts, thing);
       return thing.forScripts;
     }
@@ -668,7 +685,7 @@
       var found = null;
       Object.keys(thing.lives).forEach(function (name) {
         var motion = thing.lives[name].motion;
-        if (motion && !motion.leader && !found && (wanted === undefined || motion.called === wanted)) found = motion;
+        if (motion && !motion.modelLayer && !motion.leader && !found && (wanted === undefined || motion.called === wanted)) found = motion;
       });
       return found;
     }
@@ -709,11 +726,20 @@
       return found.forScripts;
     }
 
+    // SceneScript numbers address the drawing order. A string names a layer
+    // first, then falls back to the persistent ID. getLayerByID takes only a string.
+    function byID(wanted) {
+      if (typeof wanted !== 'string') return null;
+      var id = wanted.replace(/^0+(?=\d+$)/, '');
+      return Object.prototype.hasOwnProperty.call(ctx.byId, id) ? ctx.byId[id] : null;
+    }
+
     function find(wanted) {
-      if (wanted && typeof wanted === 'object') return standsFor.get(wanted) || (things.indexOf(wanted) >= 0 ? wanted : null);
-      var named = things.filter(function (thing) { return thing.name === wanted; })[0];
-      return named || things.filter(function (thing) { return thing.id !== undefined && String(thing.id) === String(wanted); })[0] ||
-             (typeof wanted === 'number' ? things[wanted] || null : null);
+      if (typeof wanted === 'number') return things[Math.trunc(wanted)] || null;
+      if (typeof wanted === 'string') return things.find(function (thing) { return thing.name === wanted; }) || byID(wanted);
+      if (!wanted || typeof wanted !== 'object') return null;
+      var thing = standsFor.get(wanted) || wanted;
+      return things.indexOf(thing) >= 0 ? thing : null;
     }
 
     var made = 0; // how many layers the scripts have made
@@ -727,13 +753,13 @@
         }
         return unsteered();
       },
-      getLayer: function (wanted) { return find(wanted) ? layerObject(find(wanted)) : null; },
-      getLayerByID: function (wanted) { return find(wanted) ? layerObject(find(wanted)) : null; },
+      getLayer: function (wanted) { var thing = find(wanted); return thing ? layerObject(thing) : null; },
+      getLayerByID: function (wanted) { var thing = byID(wanted); return thing ? layerObject(thing) : null; },
       getLayerCount: function () { return things.length; },
       enumerateLayers: function () { return things.map(layerObject); },
       getLayerIndex: function (wanted) { return things.indexOf(find(wanted)); },
       // What the scene says of a layer, as it was before anything changed it.
-      getInitialLayerConfig: function (wanted) { return find(wanted) ? find(wanted).said : null; },
+      getInitialLayerConfig: function (wanted) { var thing = find(wanted); return thing ? thing.said : null; },
       createModelData: function (config) { return createModelData(ctx, config); },
       destroyModelData: function (handle) {
         var model = ctx.scriptModels.get(handle);
@@ -886,24 +912,16 @@
       });
     }
 
-    // What music plays, as the page hears of it: each kind of news as it last came. The
-    // scripts are told at first that nothing plays, the way Wallpaper Engine tells them — a
-    // scene made to put its music widget away then does — and then of what does, once they
-    // are ready, and of every change after.
-    ctx.mediaTold = false;
-    var mediaNews = {};
-    function tellNoMedia() {
-      ctx.mediaTold = true;
-      var none = new Vec3(0, 0, 0);
-      tellScripts('mediaStatusChanged', { enabled: false });
-      tellScripts('mediaPlaybackChanged', { state: MEDIA_PLAYBACK.PLAYBACK_STOPPED });
-      tellScripts('mediaPropertiesChanged', { title: '', artist: '', subTitle: '', albumTitle: '', albumArtist: '', genres: '', contentType: '' });
-      tellScripts('mediaThumbnailChanged', { hasThumbnail: false, primaryColor: none, secondaryColor: none, tertiaryColor: none,
-                                             textColor: new Vec3(1, 1, 1), highContrastColor: new Vec3(1, 1, 1) });
-      tellScripts('mediaTimelineChanged', { position: 0, duration: 0 });
-      ['status', 'properties', 'thumbnail', 'playback', 'timeline'].forEach(function (kind) {
-        if (mediaNews[kind]) hearOfMedia(kind, mediaNews[kind]);
+    // WE initializes the entire scene before delivering media status and
+    // settings. No playback, track, cover or timeline event is implied by startup.
+    var mediaEnabled = true, hadSession = false;
+    function startScripts() {
+      var pending = [];
+      ctx.scripts.slice().forEach(function (script) {
+        if (script.value) script.value.now = readyScript(script, script.value.now, pending);
       });
+      pending.forEach(function (script) { call(script, 'mediaStatusChanged', { enabled: mediaEnabled }); });
+      pending.forEach(function (script) { call(script, 'applyUserProperties', engineObject.userProperties); });
     }
 
     // A color as a page is told it, "rgb(255, 128, 0)", as scripts take it.
@@ -913,10 +931,17 @@
     }
 
     function hearOfMedia(kind, event) {
-      mediaNews[kind] = event;
+      if (kind === 'status') {
+        if (mediaEnabled === !!event.enabled) return;
+        mediaEnabled = !!event.enabled;
+        tellScripts('mediaStatusChanged', { enabled: mediaEnabled });
+      } else {
+        // The Mac bridge follows its initial disabled status with a blank
+        // snapshot. A later stop must still clear a track the scripts saw.
+        if (!mediaEnabled && !hadSession) return;
+        hadSession = true;
+      }
       if (kind === 'thumbnail') showCover(event.thumbnail || '');
-      if (!ctx.mediaTold) return;
-      if (kind === 'status') tellScripts('mediaStatusChanged', { enabled: !!event.enabled });
       if (kind === 'properties') tellScripts('mediaPropertiesChanged', event);
       if (kind === 'playback') tellScripts('mediaPlaybackChanged', { state: Number(event.state) || 0 });
       if (kind === 'timeline') tellScripts('mediaTimelineChanged', { position: Number(event.position) || 0, duration: Number(event.duration) || 0 });
@@ -1010,6 +1035,6 @@
       });
     }
 
-    return { readyScript: readyScript, runScript: runScript, forScripts: forScripts, sheetTime: sheetTime, tellAnimationEvents: tellAnimationEvents, serveScripts: serveScripts, tellScripts: tellScripts, tellNoMedia: tellNoMedia, hearOfMedia: hearOfMedia, tellPointer: tellPointer };
+    return { readyScript: readyScript, runScript: runScript, forScripts: forScripts, sheetTime: sheetTime, tellAnimationEvents: tellAnimationEvents, serveScripts: serveScripts, tellScripts: tellScripts, startScripts: startScripts, hearOfMedia: hearOfMedia, tellPointer: tellPointer };
   }
 

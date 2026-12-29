@@ -99,7 +99,6 @@
       get m4mul() { return m4mul; },
       get materialPass() { return materialPass; },
       get matrixOf() { return matrixOf; },
-      get mediaTold() { return mediaTold; }, set mediaTold(value) { mediaTold = value; },
       get merged() { return merged; },
       get meshBlendProgram() { return meshBlendProgram; }, set meshBlendProgram(value) { meshBlendProgram = value; },
       get meshProgram() { return meshProgram; }, set meshProgram(value) { meshProgram = value; },
@@ -179,7 +178,6 @@
       get straightProgram() { return straightProgram; }, set straightProgram(value) { straightProgram = value; },
       get surface() { return surface; }, set surface(value) { surface = value; },
       get tellAnimationEvents() { return tellAnimationEvents; },
-      get tellNoMedia() { return tellNoMedia; },
       get tellPointer() { return tellPointer; },
       get tellScripts() { return tellScripts; },
       get texture() { return texture; },
@@ -393,9 +391,9 @@
     var changingValuesPart = makeChangingValues(ctx);
     var same = changingValuesPart.same, liveOfAnyKind = changingValuesPart.liveOfAnyKind;
     // Scripts: scene-scripts.js.
-    var scriptErrors, scriptLog, mediaTold;
+    var scriptErrors, scriptLog;
     var sceneScriptsPart = makeSceneScripts(ctx);
-    var readyScript = sceneScriptsPart.readyScript, runScript = sceneScriptsPart.runScript, forScripts = sceneScriptsPart.forScripts, sheetTime = sceneScriptsPart.sheetTime, tellAnimationEvents = sceneScriptsPart.tellAnimationEvents, serveScripts = sceneScriptsPart.serveScripts, tellScripts = sceneScriptsPart.tellScripts, tellNoMedia = sceneScriptsPart.tellNoMedia, hearOfMedia = sceneScriptsPart.hearOfMedia, tellPointer = sceneScriptsPart.tellPointer;
+    var runScript = sceneScriptsPart.runScript, forScripts = sceneScriptsPart.forScripts, sheetTime = sceneScriptsPart.sheetTime, tellAnimationEvents = sceneScriptsPart.tellAnimationEvents, serveScripts = sceneScriptsPart.serveScripts, tellScripts = sceneScriptsPart.tellScripts, hearOfMedia = sceneScriptsPart.hearOfMedia, tellPointer = sceneScriptsPart.tellPointer;
     // Putting a picture on the scene: putting.js.
     var grabProgram, placeProgram, straightProgram, meshProgram, clipMaskProgram, clippedProgram, blendProgram, meshBlendProgram;
     makePutting(ctx);
@@ -463,9 +461,7 @@
 
     resize();
     // Every script made ready, in the scene's order, once the screen has its size.
-    scripts.slice().forEach(function (script) {
-      if (script.value) script.value.now = readyScript(script, script.value.now);
-    });
+    sceneScriptsPart.startScripts();
     wake();
 
     // What the app asks of a scene playing: player-api.js.

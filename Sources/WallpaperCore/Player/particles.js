@@ -43,84 +43,118 @@
       '  color = vec4(c.rgb * v_Color.rgb * u_Bright, clamp(c.a * v_Color.a, 0.0, 1.0));',
       '}'
     ].join('\n'), 'the player\'s own shader');
-    // Particles that bend what is behind them — drops on glass, bubbles — rather than show a
-    // picture: each is a clear lens over a copy of what is under it, which it takes from
-    // nearer its middle the nearer its edge, as a drop does. Its picture only says its shape.
-    var refractProgram = link([
-      '#version 300 es',
-      'in vec2 a_TexCoord;',
-      'in vec4 a_Place;',
-      'in vec4 a_Color;',
-      'in vec4 a_Frame;',
-      'in vec4 a_More;',
-      'uniform vec2 u_Scene;',
-      'out vec2 v_Uv;',
-      'out vec2 v_Local;',
-      'out vec4 v_Color;',
-      'out vec4 v_Axes;',
-      'void main() {',
-      '  vec2 corner = a_More.xy * (a_TexCoord.x - 0.5) + a_More.zw * (0.5 - a_TexCoord.y);',
-      '  vec2 at = a_Place.xy + corner * a_Place.z;',
-      '  gl_Position = vec4(2.0 * at.x / u_Scene.x - 1.0, 1.0 - 2.0 * at.y / u_Scene.y, 0.0, 1.0);',
-      '  v_Uv = a_Frame.xy + a_TexCoord * a_Frame.zw;',
-      '  v_Local = vec2(a_TexCoord.x * 2.0 - 1.0, 1.0 - a_TexCoord.y * 2.0);',
-      '  v_Color = a_Color;',
-      '  v_Axes = vec4(a_More.xy / max(0.00001, length(a_More.xy)),',
-      '                a_More.zw / max(0.00001, length(a_More.zw)));',
-      '}'
-    ].join('\n'), [
-      '#version 300 es',
-      'precision highp float;',
-      'in vec2 v_Uv;',
-      'in vec2 v_Local;',
-      'in vec4 v_Color;',
-      'in vec4 v_Axes;',
-      'uniform sampler2D u_Texture;',
-      'uniform sampler2D u_Normal;',
-      'uniform int u_NormalChannels;',
-      'uniform float u_NormalLevel;',
-      'uniform sampler2D u_Behind;',
-      'uniform vec2 u_BehindSize;',
-      'uniform int u_Channels;',
-      'uniform float u_Bright;',
-      'uniform float u_Amount;',
-      'uniform float u_Fill;',
-      'out vec4 color;',
-      'void main() {',
-      '  vec4 c = texture(u_Texture, v_Uv);',
-      '  if (u_Channels == 1) c = vec4(1.0, 1.0, 1.0, c.r);',
-      '  if (u_Channels == 2) c = vec4(c.rrr, c.g);',
-      '  vec4 base = c * v_Color;',
-      // The way a clear drop faces where it bends what is behind it: as a dome does, its
-      // slope growing toward its rim, where it ends.
-      '  vec2 local = v_Local / u_Fill;',
-      '  float r = length(local);',
-      '  vec2 slope = r < 1.0 ? local * (1.0 - smoothstep(0.85, 1.0, r)) : vec2(0.0);',
-      // As Wallpaper Engine bends it: by so much of the screen as the material says, for a
-      // particle as far as it shows.
-      // With a map of how the drop faces, as Wallpaper Engine bends it: by the map's two
-      // directions along the particle's own, as much as the map's mask and the particle show.
-      // A scene's own map holds its directions in alpha and green and its mask in red, with
-      // its second direction downward; a sheet of drops has its shapes only there. Compressed,
-      // its level sits at u_NormalLevel. Those of the player's own making say x, y and mask.
-      '  if (u_NormalChannels > 0) {',
-      '    vec4 n = texture(u_Normal, v_Uv);',
-      '    vec2 facing = n.xy * 2.0 - 1.0;',
-      '    float mask = n.a;',
-      '    if (u_NormalChannels == 2) { facing = vec2(n.g, 1.0 - n.r) * 2.0 - 1.0; mask = 1.0; }',
-      '    if (u_NormalChannels == 3) { facing = vec2(n.a * 2.0 - u_NormalLevel, 1.0 - n.g * 2.0); mask = n.r; }',
-      '    slope = (facing.x * v_Axes.xy + facing.y * v_Axes.zw) * vec2(1.0, -1.0) * mask;',
-      '  }',
-      '  vec2 at = gl_FragCoord.xy / u_BehindSize + slope * u_Amount * v_Color.a;',
-      '  vec3 behind = texture(u_Behind, at).rgb;',
-      '  color = vec4(base.rgb * behind * u_Bright, clamp(base.a, 0.0, 1.0));',
-      '}'
-    ].join('\n'), 'the player\'s own shader');
+    // Lit and refracting sprites need the full world-space basis, including the
+    // depth of each corner. Keep the compact layout for ordinary sprites.
+    var surfaceProgram;
+    function spriteSurface() {
+      if (surfaceProgram === undefined) surfaceProgram = link([
+        '#version 300 es',
+        'in vec2 a_TexCoord;',
+        'in vec4 a_Place;',
+        'in vec4 a_Color;',
+        'in vec4 a_Frame;',
+        'in vec4 a_More;',
+        'in vec2 a_Normal;',
+        'uniform mat4 u_Projection;',
+        'uniform vec3 u_ViewRight;',
+        'uniform vec3 u_ViewUp;',
+        'out vec2 v_Uv;',
+        'out vec4 v_Color;',
+        'out vec3 v_World;',
+        'out vec3 v_Right;',
+        'out vec4 v_Axes;',
+        'void main() {',
+        '  vec3 right = vec3(a_More.xy, a_Normal.x);',
+        '  vec3 up = vec3(a_More.zw, a_Normal.y);',
+        '  vec3 corner = right * (a_TexCoord.x - 0.5) + up * (0.5 - a_TexCoord.y);',
+        '  v_World = a_Place.xyw + corner * a_Place.z;',
+        '  gl_Position = u_Projection * vec4(v_World, 1.0);',
+        '  v_Uv = a_Frame.xy + a_TexCoord * a_Frame.zw;',
+        '  v_Color = a_Color;',
+        '  v_Right = right;',
+        '  right /= max(0.00001, length(right));',
+        '  up /= max(0.00001, length(up));',
+        '  v_Axes = vec4(dot(right, u_ViewRight), dot(right, u_ViewUp), dot(up, u_ViewRight), dot(up, u_ViewUp));',
+        '}'
+      ].join('\n'), [
+        '#version 300 es',
+        'precision highp float;',
+        'in vec2 v_Uv;',
+        'in vec4 v_Color;',
+        'in vec3 v_World;',
+        'in vec3 v_Right;',
+        'in vec4 v_Axes;',
+        'uniform sampler2D u_Texture;',
+        'uniform sampler2D u_Normal;',
+        'uniform int u_NormalChannels;',
+        'uniform float u_NormalLevel;',
+        'uniform sampler2D u_Behind;',
+        'uniform vec2 u_BehindSize;',
+        'uniform int u_Channels;',
+        'uniform float u_Bright;',
+        'uniform float u_Amount;',
+        'uniform int u_Refracts;',
+        'uniform int u_Lit;',
+        'uniform int u_TwoSided;',
+        'uniform int u_HDR;',
+        'uniform vec3 u_Ambient;',
+        'uniform vec3 u_Eye;',
+        ctx.sceneLightShader,
+        'out vec4 color;',
+        'vec3 illuminate(vec3 base, vec2 facing) {',
+        '  vec3 view = normalize(u_Eye - v_World);',
+        '  float z = sqrt(max(0.0, 1.0 - dot(facing, facing)));',
+        '  vec3 normal = view * z + v_Right * facing.x + cross(v_Right, view) * facing.y;',
+        '  vec3 direct = vec3(0.0);',
+        '  for (int i = 0; i < ' + ctx.MAX_LIGHTS + '; i++) {',
+        '    if (i >= u_LightCount) break;',
+        '    vec3 toward;',
+        '    float attenuation = incidentLight(i, toward);',
+        '    float cosine = dot(normal, toward);',
+        '    cosine = u_TwoSided == 1 ? abs(cosine) : max(0.0, cosine);',
+        // Generic particles use zero roughness and metallicity. The diffuse
+        // term retains the part of the incoming light left by Fresnel.
+        '    float halfCos = sqrt(clamp(0.5 + 0.5 * dot(view, toward), 0.0, 1.0));',
+        '    float diffuse = (0.96 / 3.14159265) * (1.0 - pow(1.0 - halfCos, 5.0));',
+        '    direct += base * u_LightColor[i].rgb * (diffuse * cosine * attenuation);',
+        '  }',
+        '  vec3 result = base * u_Ambient + direct;',
+        '  if (u_HDR == 1) {',
+        '    float magnitude = length(direct);',
+        '    result = clamp(result, 0.0, 1.0) + direct * (0.5 * clamp(magnitude - 2.0, 0.0, 1.0) / max(0.01, magnitude));',
+        '  }',
+        '  return result;',
+        '}',
+        'void main() {',
+        '  vec4 c = texture(u_Texture, v_Uv);',
+        '  if (u_Channels == 1) c = vec4(1.0, 1.0, 1.0, c.r);',
+        '  if (u_Channels == 2) c = vec4(c.rrr, c.g);',
+        '  c *= v_Color;',
+        '  vec2 facing = vec2(0.0);',
+        '  float mask = 1.0;',
+        // Imported normals store X in alpha and the mask in red. RG88 stores
+        // X in green. Procedural normals use a Y axis pointing up.
+        '  if (u_NormalChannels > 0) {',
+        '    vec4 n = texture(u_Normal, v_Uv);',
+        '    if (u_NormalChannels == 1) { facing = vec2(n.r * 2.0 - 1.0, 1.0 - n.g * 2.0); mask = n.a; }',
+        '    if (u_NormalChannels == 2) facing = n.gr * 2.0 - 1.0;',
+        '    if (u_NormalChannels == 3) { facing = vec2(n.a * 2.0 - u_NormalLevel, n.g * 2.0 - 1.0); mask = n.r; }',
+        '  }',
+        '  if (u_Lit == 1) c.rgb = illuminate(c.rgb, facing);',
+        '  if (u_Refracts == 1) {',
+        '    vec2 slope = (v_Axes.xy * facing.x - v_Axes.zw * facing.y) * vec2(1.0, -1.0);',
+        '    vec2 uv = gl_FragCoord.xy / u_BehindSize + slope * (u_Amount * v_Color.a * mask);',
+        '    c.rgb *= texture(u_Behind, uv).rgb;',
+        '  }',
+        '  color = fogged(vec4(c.rgb * u_Bright, clamp(c.a, 0.0, 1.0)));',
+        '}'
+      ].join('\n'), 'particle surface');
+      return surfaceProgram;
+    }
     // How see-through a particle is goes to the shader as it is, past 1 if the scene's
     // `alpha` says so, and is cut only after the picture's own is taken in: in Wallpaper
     // Engine's window a soft halo given alpha 3 shows three times as far out, and one of 1/3
     // given 3 as one of 1 (3598808038's vapor, alpha 2 and 3, is that much thicker).
-    var FLOATS = 16; // to a particle, for the shader
     // In a flat scene, sprite trails with a Z velocity reveal the distance
     // to the eye. At 2000 their outlines also match the measured rope range.
     var FLAT_EYE = 2000;
@@ -339,18 +373,21 @@
           var early = number(said.phasemin, tv.phasemin), late = number(said.phasemax, tv.phasemax);
           least = number(said.speedmin, tv.speedmin);
           most = number(said.speedmax, tv.speedmax);
-          // Rotate forward about the normal to the forward/right plane.
-          var ax = right[1] * forward[2] - right[2] * forward[1];
-          var ay = right[2] * forward[0] - right[0] * forward[2];
-          var az = right[0] * forward[1] - right[1] * forward[0];
-          var norm = Math.hypot(ax, ay, az) || 1;
+          // WE uses right as the rotation axis. Keep the projection of forward
+          // along it fixed and rotate the perpendicular part at each birth.
+          var norm = Math.hypot(right[0], right[1], right[2]);
+          if (!norm) return function () {};
+          var ax = right[0] / norm, ay = right[1] / norm, az = right[2] / norm;
+          var along = ax * forward[0] + ay * forward[1] + az * forward[2];
           return function (particle) {
-            var angle = heading + spread * particleNoise1(system.age * tempo + pick(early, late));
+            // system.age already includes the rate override. Phase is in unscaled seconds.
+            var time = system.age + pick(early, late) * system.pace;
+            var angle = heading + spread * particleNoise1(time * tempo);
             var speed = pick(least, most);
-            var c = Math.cos(angle) * speed, t = Math.sin(angle) * speed / norm;
-            particle.vx += forward[0] * c + (ay * forward[2] - az * forward[1]) * t;
-            particle.vy += forward[1] * c + (az * forward[0] - ax * forward[2]) * t;
-            particle.vz += forward[2] * c + (ax * forward[1] - ay * forward[0]) * t;
+            var c = Math.cos(angle) * speed, t = Math.sin(angle) * speed, dot = along * (speed - c);
+            particle.vx += forward[0] * c + (ay * forward[2] - az * forward[1]) * t + ax * dot;
+            particle.vy += forward[1] * c + (az * forward[0] - ax * forward[2]) * t + ay * dot;
+            particle.vz += forward[2] * c + (ax * forward[1] - ay * forward[0]) * t + az * dot;
           };
         case 'mapsequencearoundcontrolpoint':
           var ring = standard.initializers.mapsequencearoundcontrolpoint;
@@ -509,11 +546,25 @@
       var rgb = current ? ['redNow', 'greenNow', 'blueNow'] : ['red', 'green', 'blue'];
       var position = ['x', 'y', 'z'], velocity = ['vx', 'vy', 'vz'];
       var fields = output === 'velocity' ? velocity : output === 'position' ? position : output === 'color' ? rgb : null;
+      // Component selection applies only to vector inputs. A scalar has one
+      // value even if the editor left a component such as "sum" selected.
+      var vectorInput = ['position', 'velocity', 'color', 'layerorigin', 'controlpoint',
+                         'deltatocontrolpoint', 'directiontocontrolpoint'].indexOf(input) >= 0;
+      // Initializers divide directly. The per-frame operator uses an estimated
+      // reciprocal and a float32 epsilon for coincident input bounds.
+      var inverseRange;
+      if (current) {
+        from = from.map(Math.fround);
+        inverseRange = from.map(function (start, axis) {
+          var span = Math.fround(to[axis]) - start;
+          return reciprocalEstimate(span || Math.pow(2, -23), false);
+        });
+      }
 
       function measure(p, axis) {
         var a, b, dx, dy, dz;
         switch (input) {
-          case 'lifetimefraction': return p.age / p.life;
+          case 'lifetimefraction': return current ? p.lifetimeAge * p.inverseLife : 0;
           case 'lifetime':
           case 'maxlifetime': return p.life;
           case 'size': return p[size] / 2;
@@ -542,8 +593,11 @@
             a = system.pointAt(first);
             var delta = a[axis] - p[position[axis]];
             if (input === 'deltatocontrolpoint') return delta;
-            var length = Math.hypot(a[0] - p.x, a[1] - p.y, a[2] - p.z);
-            return input === 'directiontocontrolpoint' ? delta / (length || 1) : length;
+            dx = a[0] - p.x; dy = a[1] - p.y; dz = a[2] - p.z;
+            var squared = dx * dx + dy * dy + dz * dz;
+            if (input === 'distancetocontrolpoint') return Math.sqrt(squared);
+            if (!squared) return 0;
+            return current ? delta * reciprocalEstimate(squared, true) : delta / Math.sqrt(squared);
           case 'distancebetweencontrolpoints':
           case 'positionbetweentwocontrolpoints':
             a = system.pointAt(first);
@@ -555,7 +609,7 @@
         }
       }
       function read(p, axis) {
-        if (!component) return measure(p, axis);
+        if (!component || !vectorInput) return measure(p, axis);
         var index = position.indexOf(component);
         if (index >= 0) return measure(p, index);
         var x = measure(p, 0), y = measure(p, 1), z = measure(p, 2);
@@ -566,23 +620,43 @@
         return x;
       }
       function mapped(p, axis) {
-        var span = to[axis] - from[axis];
-        var t = span ? (read(p, axis) - from[axis]) / span : 0;
+        var valueIn = read(p, axis), t;
+        if (current) {
+          var delta = Math.fround(Math.fround(valueIn) - from[axis]);
+          t = Math.fround(delta * inverseRange[axis]);
+        } else {
+          var span = to[axis] - from[axis];
+          t = span ? (valueIn - from[axis]) / span : 0;
+        }
         if (flags & 1) t = Math.max(0, Math.min(1, t));
         var u = t * scale, cycle = u - Math.floor(u);
+        // The initializer shifts negative phases up by one extra cycle for
+        // saw and square only. The running operator always uses [0, 1).
+        var offset = !current && u < 0 ? 1 : 0;
+        // The Windows operator leaves unrecognized names (including
+        // "cosine") linear. Only "sine" uses the cosine-shaped ramp.
         switch (way) {
           case 'sine': t = 0.5 - 0.5 * Math.cos(u * Math.PI); break;
-          case 'cosine': t = 0.5 + 0.5 * Math.cos(u * Math.PI); break;
-          case 'square': t = cycle < 0.5 ? 0 : 1; break;
-          case 'saw': t = cycle; break;
+          case 'square': t = offset + (cycle < 0.5 ? 0 : 1); break;
+          case 'saw': t = offset + cycle; break;
           case 'triangle': t = 1 - Math.abs(cycle * 2 - 1); break;
           case 'simplexnoise':
           case 'fbmnoise':
-            var seed = Math.floor(p.seed * 256) + axis * 53;
-            t = 0.5 + 0.5 * particleOctaves(u, 0, way === 'fbmnoise' ? octaves : 1, seed);
+            var count = way === 'fbmnoise' ? octaves : 1;
+            if (current) {
+              // Scalar outputs share X's noise. Rotate the same birth seed for
+              // Y and Z so every operator sees a stable field on each axis.
+              var bits = (p.seed * 4294967296) | 0, shift = axis * 10;
+              var seed = ((bits >>> shift) | (bits << (32 - shift))) ^ Math.imul(axis, 0x9e3779b9);
+              t = 0.5 + 0.5 * particleOctaves(u, 0, count, seed);
+            } else {
+              // At birth WE samples one common 1D field, even for vectors.
+              t = 0.5 + 0.5 * particleOctaves(u, undefined, count);
+            }
             break;
         }
-        var value = mix(low[axis], high[axis], t);
+        var value = current ? Math.fround(low[axis] + Math.fround((high[axis] - low[axis]) * t))
+                            : mix(low[axis], high[axis], t);
         return flags & 2 ? Math.max(0, Math.min(1, value)) : value;
       }
       function put(old, value, amount) {
@@ -615,17 +689,35 @@
           case 'angularvelocity':
           case 'angularspeed': p.spin = put(p.spin, value, amount); break;
           case 'lifetime':
-          case 'maxlifetime': p.life = Math.max(0.001, put(p.life, value, amount)); break;
+          case 'maxlifetime':
+            p.life = Math.max(0.001, put(p.life, value, amount));
+            p.inverseLife = reciprocalEstimate(p.life, false);
+            break;
           case 'speed':
-            var speed = Math.hypot(p.vx, p.vy, p.vz);
+            var speed = current ? remapSpeed(p) : Math.hypot(p.vx, p.vy, p.vz);
             if (!speed) return;
-            var by = Math.max(0, put(speed, value, amount)) / speed;
-            p.vx *= by;
-            p.vy *= by;
-            p.vz *= by;
+            // A negative result reverses direction. Preserve the float32
+            // operation order because the next step reads this velocity.
+            if (current) {
+              var next = Math.fround(put(speed, Math.fround(value), amount));
+              var by = Math.fround(next * reciprocalEstimate(speed, false));
+              p.vx = Math.fround(p.vx * by);
+              p.vy = Math.fround(p.vy * by);
+              p.vz = Math.fround(p.vz * by);
+            } else {
+              var ratio = put(speed, value, amount) / speed;
+              p.vx *= ratio;
+              p.vy *= ratio;
+              p.vz *= ratio;
+            }
             break;
         }
       };
+    }
+
+    function remapSpeed(p) {
+      var x = Math.fround(p.vx * p.vx), y = Math.fround(p.vy * p.vy), z = Math.fround(p.vz * p.vz);
+      return Math.fround(Math.sqrt(Math.fround(Math.fround(x + y) + z)));
     }
 
     function inheriting(said, current) {
@@ -666,8 +758,30 @@
     }
 
     // How far a change that runs from `start` to `end` of a particle's life has got.
-    function ramp(share, start, end) {
-      return end <= start ? (share >= end ? 1 : 0) : Math.max(0, Math.min(1, (share - start) / (end - start)));
+    function unitRamp(value) {
+      return Math.max(0, Math.min(1, value));
+    }
+
+    // WE uses different estimates for 1 / length and 1 / sqrt(length²).
+    // Small differences in the force accumulate over the particle's lifetime.
+    var estimateFloat = new Float32Array(1);
+    var estimateBits = new Uint32Array(estimateFloat.buffer);
+    function reciprocalEstimate(value, squareRoot) {
+      // Use the midpoint of each input bin (10 fraction bits for rsqrt,
+      // 11 for reciprocal), then round the result to 12 fraction bits.
+      var half = squareRoot ? 0x1000 : 0x800;
+      estimateFloat[0] = value;
+      estimateBits[0] = (estimateBits[0] & ~(2 * half - 1)) | half;
+      estimateFloat[0] = 1 / (squareRoot ? Math.sqrt(estimateFloat[0]) : estimateFloat[0]);
+      estimateBits[0] = (estimateBits[0] + 0x400) & ~0x7ff;
+      return estimateFloat[0];
+    }
+
+    // Damping and both vortices use a signed ramp. Equal radii take an
+    // exact multiplier of one, including when float32 rounds them together.
+    function radialScale(inner, outer) {
+      var span = Math.fround(outer) - inner;
+      return span === 0 ? 1 : reciprocalEstimate(span, false);
     }
 
     // What changes a particle as it lives; null for one not known here.
@@ -675,8 +789,19 @@
       var start = number(said.starttime, standard.operator.starttime), end = number(said.endtime, standard.operator.endtime);
       var fadeStart = number(said.blendinstart, standard.operator.blendinstart), fadeEnd = number(said.blendinend, standard.operator.blendinend);
       var outStart = number(said.blendoutstart, standard.operator.blendoutstart), outEnd = number(said.blendoutend, standard.operator.blendoutend);
+      var changeScale = end > start ? reciprocalEstimate(end - start, false) : 0;
+      function progress(share) {
+        return changeScale ? unitRamp((share - start) * changeScale) : (share >= end ? 1 : 0);
+      }
+      // A zero-width blend-in still takes the last 0.0001 of the lifetime
+      // before its endpoint. The default endpoint at birth is already full.
+      if (fadeStart === fadeEnd && fadeEnd > 0) fadeStart -= 0.0001;
+      var fadeScale = fadeEnd > fadeStart ? reciprocalEstimate(fadeEnd - fadeStart, false) : 0;
+      var outScale = outEnd > outStart ? reciprocalEstimate(outEnd - outStart, false) : 0;
       function weight(share) {
-        return ramp(share, fadeStart, fadeEnd) * (1 - ramp(share, outStart, outEnd));
+        var incoming = fadeScale ? unitRamp((share - fadeStart) * fadeScale) : (share >= fadeEnd ? 1 : 0);
+        var outgoing = outScale ? unitRamp((outEnd - share) * outScale) : (share < outEnd ? 1 : 0);
+        return incoming * outgoing;
       }
       var settings = standard.operators[key(said.name)] || {};
       var frequencyLow = number(said.frequencymin, standard.operator.frequencymin);
@@ -721,23 +846,25 @@
           };
         case 'alphafade':
           var fadeIn = number(said.fadeintime, standard.operators.alphafade.fadeintime), fadeOut = number(said.fadeouttime, standard.operators.alphafade.fadeouttime);
+          var fadeInScale = fadeIn > 0 ? reciprocalEstimate(fadeIn, false) : 0;
+          var fadeOutScale = fadeOut < 1 ? reciprocalEstimate(1 - fadeOut, false) : 0;
           return function (particle, seconds, share) {
-            if (fadeIn > 0 && share < fadeIn) particle.alphaNow *= share / fadeIn;
-            else if (fadeOut < 1 && share > fadeOut) particle.alphaNow *= (1 - share) / (1 - fadeOut);
+            if (fadeIn > 0 && share < fadeIn) particle.alphaNow *= unitRamp(share * fadeInScale);
+            else if (fadeOut < 1 && share > fadeOut) particle.alphaNow *= unitRamp((1 - share) * fadeOutScale);
           };
         case 'sizechange':
           var sizeFrom = number(said.startvalue, standard.operators.sizechange.startvalue), sizeTo = number(said.endvalue, standard.operators.sizechange.endvalue);
           // The scene's own size factor counts once more here: Wallpaper Engine scales this
           // change by it as well as the particle (measured on ropes in its own window: 0.2 of
           // 40 at size 2 is 32 wide, not 16 — oscillatesize and alphachange take it only once).
-          return function (particle, seconds, share) { particle.sizeNow *= mix(sizeFrom, sizeTo, ramp(share, start, end)) * system.sizeBy; };
+          return function (particle, seconds, share) { particle.sizeNow *= mix(sizeFrom, sizeTo, progress(share)) * system.sizeBy; };
         case 'alphachange':
           var alphaFrom = number(said.startvalue, standard.operators.alphachange.startvalue), alphaTo = number(said.endvalue, standard.operators.alphachange.endvalue);
-          return function (particle, seconds, share) { particle.alphaNow *= mix(alphaFrom, alphaTo, ramp(share, start, end)); };
+          return function (particle, seconds, share) { particle.alphaNow *= mix(alphaFrom, alphaTo, progress(share)); };
         case 'colorchange':
           var colorFrom = numbers(said.startvalue, 3, standard.operators.colorchange.startvalue), colorTo = numbers(said.endvalue, 3, standard.operators.colorchange.endvalue);
           return function (particle, seconds, share) {
-            var done = ramp(share, start, end);
+            var done = progress(share);
             particle.redNow *= mix(colorFrom[0], colorTo[0], done);
             particle.greenNow *= mix(colorFrom[1], colorTo[1], done);
             particle.blueNow *= mix(colorFrom[2], colorTo[2], done);
@@ -779,15 +906,19 @@
             if (along[2]) particle.vz += along[2] * push * particleNoise3(y, z, x);
           };
         case 'controlpointattract':
-          // Pulled toward one of the system's points, or pushed from it, while nearer to it
-          // than the threshold.
-          var toward = number(said.controlpoint, standard.operators.controlpointattract.controlpoint), pull = number(said.scale, standard.operators.controlpointattract.scale), reach = number(said.threshold, standard.operators.controlpointattract.threshold);
+          var toward = number(said.controlpoint, settings.controlpoint);
+          var pull = number(said.scale, settings.scale);
+          var reach = Math.fround(number(said.threshold, settings.threshold));
+          var inverseReach = reach > 0 ? reciprocalEstimate(reach, false) : 0;
           return function (particle, seconds, share) {
             var point = system.pointAt(toward);
             var dx = point[0] - particle.x, dy = point[1] - particle.y, dz = point[2] - particle.z;
-            var far = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (far < 0.0001 || far >= reach) return;
-            var by = pull * (1 - far / reach) * system.forceTime * system.speedBy * weight(share) / far;
+            var far = Math.fround(Math.sqrt(dx * dx + dy * dy + dz * dz));
+            if (far === 0 || far >= reach) return;
+            // Limit attraction to the remaining distance before blending.
+            // Repulsion is signed and can exceed that distance in one step.
+            var impulse = pull * (1 - far * inverseReach) * system.forceTime * system.speedBy;
+            var by = Math.min(impulse, far) * reciprocalEstimate(far, false) * weight(share);
             particle.vx += dx * by;
             particle.vy += dy * by;
             particle.vz += dz * by;
@@ -798,7 +929,8 @@
           // and less up to the outer one.
           var legacy = key(said.name) === 'vortex';
           var about = number(said.controlpoint, standard.operators.vortex.controlpoint), swirlAt = numbers(legacy ? said.offset : undefined, 3, standard.operators.vortex.offset);
-          var inner = number(said.distanceinner, standard.operators.vortex.distanceinner), outer = number(said.distanceouter, standard.operators.vortex.distanceouter);
+          var inner = Math.fround(number(said.distanceinner, standard.operators.vortex.distanceinner));
+          var vortexScale = radialScale(inner, number(said.distanceouter, standard.operators.vortex.distanceouter));
           var swiftest = number(said.speedinner, standard.operators.vortex.speedinner), slowest = number(said.speedouter, standard.operators.vortex.speedouter);
           var axis = numbers(said.axis, 3, standard.operators.vortex.axis);
           var axisLength = Math.hypot(axis[0], axis[1], axis[2]) || 1;
@@ -807,9 +939,13 @@
             var point = system.pointAt(about);
             var dx = particle.x - point[0] - swirlAt[0], dy = particle.y - point[1] - swirlAt[1], dz = particle.z - point[2] - swirlAt[2];
             var tx = dy * axis[2] - dz * axis[1], ty = dz * axis[0] - dx * axis[2], tz = dx * axis[1] - dy * axis[0];
-            var far = cylinder ? Math.hypot(tx, ty, tz) / axisLength : Math.hypot(dx, dy, dz);
-            if (far < 0.0001) return;
-            var by = mix(swiftest, slowest, ramp(far, inner, outer)) * system.forceTime * system.speedBy / (far * axisLength);
+            var squared = Math.fround(cylinder ? (tx * tx + ty * ty + tz * tz) / (axisLength * axisLength)
+                                              : dx * dx + dy * dy + dz * dz);
+            if (squared === 0 || !isFinite(squared)) return;
+            var inverse = reciprocalEstimate(squared, true);
+            var far = Math.fround(squared * inverse);
+            var out = Math.max(0, Math.min(1, (far - inner) * vortexScale));
+            var by = mix(swiftest, slowest, out) * system.forceTime * system.speedBy * inverse / axisLength;
             if (!legacy) by *= weight(share);
             particle.vx += tx * by;
             particle.vy += ty * by;
@@ -819,25 +955,31 @@
           return remapping(said, system, weight);
         case 'capvelocity':
           // No faster than a speed, from a point of its life on.
-          var fastest = number(said.maxspeed, standard.operators.capvelocity.maxspeed);
+          var fastest = Math.fround(number(said.maxspeed, settings.maxspeed));
           return function (particle, seconds, share) {
-            var speed = Math.sqrt(particle.vx * particle.vx + particle.vy * particle.vy + particle.vz * particle.vz);
-            if (speed <= fastest || speed < 0.000001) return;
-            var by = mix(1, fastest / speed, weight(share));
+            var squared = Math.fround(particle.vx * particle.vx + particle.vy * particle.vy + particle.vz * particle.vz);
+            if (squared === 0 || squared < fastest * fastest || !isFinite(squared)) return;
+            var by = mix(1, fastest * reciprocalEstimate(squared, true), weight(share));
             particle.vx *= by;
             particle.vy *= by;
             particle.vz *= by;
           };
         case 'reducemovementnearcontrolpoint':
-          // Slowed near one of the system's points: the most within the inner distance, less and
-          // less up to the outer one.
-          var slowAt = number(said.controlpoint, standard.operators.reducemovementnearcontrolpoint.controlpoint), slowInner = number(said.distanceinner, standard.operators.reducemovementnearcontrolpoint.distanceinner), slowOuter = number(said.distanceouter, standard.operators.reducemovementnearcontrolpoint.distanceouter);
-          var cutInner = number(said.reductioninner, standard.operators.reducemovementnearcontrolpoint.reductioninner), cutOuter = number(said.reductionouter, standard.operators.reducemovementnearcontrolpoint.reductionouter);
-          return function (particle, seconds) {
+          var slowAt = number(said.controlpoint, settings.controlpoint);
+          var slowInner = Math.fround(number(said.distanceinner, settings.distanceinner));
+          var inverseSpan = radialScale(slowInner, number(said.distanceouter, settings.distanceouter));
+          var cutInner = number(said.reductioninner, settings.reductioninner);
+          var cutOuter = number(said.reductionouter, settings.reductionouter);
+          return function (particle, seconds, share) {
             var point = system.pointAt(slowAt);
-            var far = Math.sqrt(Math.pow(particle.x - point[0], 2) + Math.pow(particle.y - point[1], 2) + Math.pow(particle.z - point[2], 2));
-            var out = slowOuter > slowInner ? Math.max(0, Math.min(1, (far - slowInner) / (slowOuter - slowInner))) : (far > slowOuter ? 1 : 0);
-            var keep = Math.max(0, 1 - mix(cutInner, cutOuter, out) * seconds);
+            var dx = particle.x - point[0], dy = particle.y - point[1], dz = particle.z - point[2];
+            var squared = Math.fround(dx * dx + dy * dy + dz * dz);
+            var far = squared > 0 && isFinite(squared) ? Math.fround(squared * reciprocalEstimate(squared, true)) : squared;
+            // At the point itself WE uses the outer value. Saturate the
+            // reduction for this full frame before applying the blend window.
+            var out = far === 0 ? 1 : Math.max(0, Math.min(1, (far - slowInner) * inverseSpan));
+            var loss = Math.max(0, Math.min(1, mix(cutInner, cutOuter, out) * seconds));
+            var keep = 1 - loss * weight(share);
             particle.vx *= keep;
             particle.vy *= keep;
             particle.vz *= keep;
@@ -940,7 +1082,7 @@
         particle.y += n[1] * under;
         particle.z += n[2] * under;
         if (behavior === 'delete' || behavior === 'kill' || behavior === 'die') {
-          particle.age = particle.life;
+          particle.killed = true;
           return;
         }
         var toward = particle.vx * n[0] + particle.vy * n[1] + particle.vz * n[2];
@@ -1159,13 +1301,20 @@
       system.particles = [];
       system.made = 0;
       // Refracting particles sample the scene through their normal map.
-      system.refracts = number(plain((material.combos || {}).REFRACT), 0) === 1 && !!refractProgram;
+      var combos = material.combos || {};
+      system.refracts = flag(combos.REFRACT, false);
+      system.lit = flag(combos.LIGHTING, false);
+      var fogged = inDepth && flag(combos.FOG, true) && (flag(general.fogdistance, false) || flag(general.fogheight, false));
+      var surfaceShader = (system.refracts || system.lit || fogged) && spriteSurface();
+      // a_Place.w stores centre Z. The extra pair holds the depth of the
+      // right and up vectors alongside the four projected components in a_More.
+      var stride = surfaceShader ? 18 : 16;
       system.refractAmount = number(plain((material.constantshadervalues || {}).ui_editor_properties_refract_amount), 0.05);
       system.picture = texture('materials/' + ((material.textures || [])[0] || 'particle/dot'));
       // A sheet of frames: each particle shows one at random, or goes through them as it lives.
       system.randomFrame = key(said.animationmode || '') === 'randomframe';
       // How a clear particle faces, for how it bends what is behind it.
-      system.normals = system.refracts && (material.textures || [])[1] ? texture('materials/' + material.textures[1]) : null;
+      system.normals = (system.lit || system.refracts) && (material.textures || [])[1] ? texture('materials/' + material.textures[1]) : null;
       system.frameRuns = Math.max(0.0001, number(said.sequencemultiplier, standard.system.sequencemultiplier));
       // A clear drop that the scene does not bring a picture of is drawn as a drop, whatever
       // picture it names: a halo or a dot would bend nothing as a drop does.
@@ -1372,7 +1521,7 @@
           note('“' + name + '”: particles drawn as “' + renderer.name + '” are drawn as plain sprites');
         }
       });
-      system.data = new Float32Array(system.most * FLOATS);
+      system.data = new Float32Array(system.most * stride);
       system.buffer = gl.createBuffer();
       system.shape = gl.createVertexArray();
       gl.bindVertexArray(system.shape);
@@ -1381,9 +1530,10 @@
       gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12);
       gl.bindBuffer(gl.ARRAY_BUFFER, system.buffer);
       gl.bufferData(gl.ARRAY_BUFFER, system.data.byteLength, gl.DYNAMIC_DRAW);
-      [2, 3, 4, 7].forEach(function (place, attribute) {
+      var attributes = surfaceShader ? [2, 3, 4, 7, 8] : [2, 3, 4, 7];
+      attributes.forEach(function (place, attribute) {
         gl.enableVertexAttribArray(place);
-        gl.vertexAttribPointer(place, 4, gl.FLOAT, false, FLOATS * 4, attribute * 16);
+        gl.vertexAttribPointer(place, place === 8 ? 2 : 4, gl.FLOAT, false, stride * 4, attribute * 16);
         gl.vertexAttribDivisor(place, 1);
       });
       gl.bindVertexArray(null);
@@ -1395,6 +1545,23 @@
         return { at: at, age: 0, emitters: [], alive: 0, made: 0 };
       }
       system.instances = kind === 'static' ? [instanceAt([0, 0, 0])] : [];
+
+      // Pause stops emission while existing particles keep moving. Stop also
+      // clears the family and rearms each emitter's initial burst for play().
+      var stopped = false;
+      system.emitting = true;
+      system.setParticlePlayback = function (playing, reset) {
+        if (system.emitting === playing && (!reset || stopped)) return;
+        stopped = reset;
+        system.emitting = playing;
+        if (reset) {
+          system.particles = [];
+          system.instances = kind === 'static' ? [instanceAt([0, 0, 0])] : [];
+          system.age = system.made = 0;
+        }
+        system.children.forEach(function (child) { child.setParticlePlayback(playing, reset); });
+        ctx.dirty = true;
+      };
 
       system.event = function (particle) {
         if ((limit > 0 && system.instances.length >= limit) || (probability < 1 && Math.random() >= probability)) return;
@@ -1437,7 +1604,7 @@
       }
 
       function make(emitter, instance, cycle) {
-        var particle = { id: ++system.made, seed: Math.random(), age: 0, life: 1, size: 1, alpha: 1, red: 1, green: 1, blue: 1,
+        var particle = { id: ++system.made, seed: Math.random(), age: 0, lifetimeAge: 0, life: 1, size: 1, alpha: 1, red: 1, green: 1, blue: 1,
                          angle: 0, angleX: 0, angleY: 0, spin: 0, spinX: 0, spinY: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, from: instance, base: instance.at.slice() };
         var away = [0, 0, 0];
         var axis;
@@ -1502,6 +1669,7 @@
         particle.spinY *= system.speedBy;
         particle.spin *= system.speedBy;
         particle.life *= system.lifeBy;
+        particle.inverseLife = particle.life > 0 ? reciprocalEstimate(particle.life, false) : 0;
         system.particles.push(particle);
         instance.alive++;
         tell('eventspawn', particle);
@@ -1563,7 +1731,11 @@
         var alive = [];
         system.instances.forEach(function (instance) { instance.alive = 0; });
         system.particles.forEach(function (particle) {
-          if (particle.age >= particle.life) {
+          // WE checks expiry on the same clock as the lifetime ramps. The
+          // birth interval advances motion but consumes none of the lifetime.
+          if (particle.age === 0) particle.firstStep = seconds;
+          else particle.lifetimeAge += seconds;
+          if (particle.killed || particle.lifetimeAge >= particle.life) {
             tell('eventdeath', particle);
             return;
           }
@@ -1584,8 +1756,8 @@
           particle.redNow = particle.red;
           particle.greenNow = particle.green;
           particle.blueNow = particle.blue;
-          var share = particle.age / particle.life;
-          if (particle.age === 0) particle.firstStep = seconds;
+          // Oscillation still samples particle.age before the motion step.
+          var share = particle.lifetimeAge * particle.inverseLife;
           if (system.tails) {
             // A fixed number of previous positions, starting at birth. WE takes
             // at most one sample per frame and restarts the timer at that sample.
@@ -1844,28 +2016,31 @@
       }
 
       function drawSprites(renderer) {
-        if (inDepth) return drawDeep(renderer);
-        if (!particleProgram || !system.particles.length) return;
+        if (inDepth && !surfaceShader) return drawDeep(renderer);
+        if (!(surfaceShader || particleProgram) || !system.particles.length) return;
         var stands = placement();
         if (!stands.visible) return;
         // The editor may have let the system have more particles than there was room for.
-        if (system.data.length < system.most * FLOATS) {
-          system.data = new Float32Array(system.most * FLOATS);
+        if (system.data.length < system.most * stride) {
+          system.data = new Float32Array(system.most * stride);
           gl.bindBuffer(gl.ARRAY_BUFFER, system.buffer);
           gl.bufferData(gl.ARRAY_BUFFER, system.data.byteLength, gl.DYNAMIC_DRAW);
         }
         var state = system.state;
         // Counted from the lower left corner of what the particles are drawn on.
         var matrix = stands.matrix;
-        var originX = matrix[12] - ctx.surface.left, originY = matrix[13] - ctx.surface.bottom;
+        var originX = matrix[12], originY = matrix[13];
         var middleX = ctx.surface.width / 2, middleY = ctx.surface.height / 2;
         var back = m4invert(matrix);
         var deep = Math.sqrt(matrix[8] * matrix[8] + matrix[9] * matrix[9] + matrix[10] * matrix[10]);
         var see = system.alphaBy * stands.alpha;
         var data = system.data;
         var right = [], up = [], trail = renderer.trail;
-        var eye = trail && localEye(back, [ctx.surface.left + middleX, ctx.surface.bottom + middleY, FLAT_EYE]);
-        var axes = !trail && spriteAxes(renderer, back, [1, 0, 0], [0, 1, 0]);
+        var basis = inDepth ? eyeBasis() : {
+          right: [1, 0, 0], up: [0, 1, 0], eye: [ctx.surface.left + middleX, ctx.surface.bottom + middleY, FLAT_EYE]
+        };
+        var eye = trail && localEye(back, basis.eye);
+        var axes = !trail && spriteAxes(renderer, back, basis.right, basis.up);
         var count = Math.min(system.particles.length, system.most);
         var layer = system.picture.layers[0];
         var frames = sheetFrames(system.picture);
@@ -1878,20 +2053,20 @@
           var x = originX + matrix[0] * particle.x + matrix[4] * particle.y + matrix[8] * particle.z;
           var y = originY + matrix[1] * particle.x + matrix[5] * particle.y + matrix[9] * particle.z;
           var near = 1, unseen = false;
-          if (system.perspective) {
+          if (!inDepth && system.perspective) {
             // What has passed the eye is not seen. Drawn at the eye instead, it was a broad
             // bright bar over the middle of the scene.
             var ahead = away - particle.z * deep;
             unseen = ahead < away * 0.05;
             near = away / Math.max(away * 0.05, ahead);
-            x = middleX + (x - middleX) * near;
-            y = middleY + (y - middleY) * near;
+            x = basis.eye[0] + (x - basis.eye[0]) * near;
+            y = basis.eye[1] + (y - basis.eye[1]) * near;
           }
-          var at = i * FLOATS;
+          var at = i * stride;
           if (trail) stretchSprite(particle, trail, eye, right, up);
           else turnSprite(particle, axes, right, up);
-          data[at] = x;
-          data[at + 1] = y;
+          data[at] = surfaceShader ? x : x - ctx.surface.left;
+          data[at + 1] = surfaceShader ? y : y - ctx.surface.bottom;
           data[at + 2] = unseen ? 0 : particle.sizeNow * system.sizeBy * near * PARTICLE_SIDE;
           var shade = system.colorOf(particle, state);
           data[at + 4] = shade[0];
@@ -1911,11 +2086,23 @@
           data[at + 13] = matrix[1] * right[0] + matrix[5] * right[1] + matrix[9] * right[2];
           data[at + 14] = (matrix[0] * up[0] + matrix[4] * up[1] + matrix[8] * up[2]) * ratio;
           data[at + 15] = (matrix[1] * up[0] + matrix[5] * up[1] + matrix[9] * up[2]) * ratio;
+          if (surfaceShader) {
+            data[at + 3] = matrix[14] + matrix[2] * particle.x + matrix[6] * particle.y + matrix[10] * particle.z;
+            data[at + 16] = matrix[2] * right[0] + matrix[6] * right[1] + matrix[10] * right[2];
+            data[at + 17] = (matrix[2] * up[0] + matrix[6] * up[1] + matrix[10] * up[2]) * ratio;
+          }
         }
-        var program = system.refracts ? refractProgram : particleProgram;
+        var program = surfaceShader || particleProgram;
         // A uniform the compiler left out has no place; setting it at none does nothing.
         function slot(name) { var uniform = program.uniforms[name]; return uniform ? uniform.location : null; }
-        if (system.refracts) {
+        if (inDepth) {
+          depthOf(ctx.surface.target);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, ctx.surface.target.framebuffer);
+          if (system.depthTest) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST);
+          gl.depthFunc(gl.LEQUAL);
+          gl.depthMask(false);
+        }
+        if (surfaceShader && system.refracts) {
           // What is under the drops, as it is before they are drawn.
           var onto = ctx.surface.target;
           if (!ctx.surface.copy) ctx.surface.copy = acquire(onto.width, onto.height);
@@ -1933,16 +2120,24 @@
         gl.uniform1i(slot('u_Texture'), 0);
         gl.uniform1i(slot('u_Channels'), CHANNELS[system.picture.channels] || 0);
         gl.uniform1f(slot('u_Bright'), system.bright);
-        gl.uniform2f(slot('u_Scene'), ctx.surface.width, ctx.surface.height);
-        if (system.refracts) {
-          gl.activeTexture(gl.TEXTURE1);
-          gl.bindTexture(gl.TEXTURE_2D, ctx.surface.copy.texture);
-          gl.uniform1i(slot('u_Behind'), 1);
-          gl.uniform2f(slot('u_BehindSize'), ctx.surface.target.width, ctx.surface.target.height);
-          gl.uniform1f(slot('u_Amount'), system.refractAmount);
-          gl.uniform1f(slot('u_Fill'), system.picture.fill || 1);
-          // The map of how the particles face, if the material has one ready.
+        if (surfaceShader) {
+          gl.uniformMatrix4fv(slot('u_Projection'), false, new Float32Array(viewProjection()));
+          gl.uniform3fv(slot('u_ViewRight'), new Float32Array(basis.right));
+          gl.uniform3fv(slot('u_ViewUp'), new Float32Array(basis.up));
+          gl.uniform1i(slot('u_Lit'), system.lit ? 1 : 0);
+          gl.uniform1i(slot('u_Fogged'), fogged ? 1 : 0);
+          gl.uniform1i(slot('u_HDR'), ctx.surface.target.hdr ? 1 : 0);
+          if (system.lit || fogged) ctx.bindSceneLights(slot, basis.eye);
+          gl.uniform1i(slot('u_Refracts'), system.refracts ? 1 : 0);
+          if (system.refracts) {
+            gl.activeTexture(gl.TEXTURE1);
+            gl.bindTexture(gl.TEXTURE_2D, ctx.surface.copy.texture);
+            gl.uniform1i(slot('u_Behind'), 1);
+            gl.uniform2f(slot('u_BehindSize'), ctx.surface.target.width, ctx.surface.target.height);
+            gl.uniform1f(slot('u_Amount'), system.refractAmount);
+          }
           var facing = system.normals && system.normals.ready !== false ? system.normals : null;
+          gl.uniform1i(slot('u_TwoSided'), !facing || flag(combos.DOUBLESIDEDLIGHTING, false) ? 1 : 0);
           gl.uniform1i(slot('u_NormalChannels'), !facing ? 0 : facing.builtin ? 1 : CHANNELS[facing.channels] === 2 ? 2 : 3);
           gl.uniform1f(slot('u_NormalLevel'), facing && facing.compressed ? 0.965 : 1);
           if (facing) {
@@ -1951,12 +2146,18 @@
             gl.uniform1i(slot('u_Normal'), 2);
           }
           gl.activeTexture(gl.TEXTURE0);
+        } else {
+          gl.uniform2f(slot('u_Scene'), ctx.surface.width, ctx.surface.height);
         }
         gl.bindVertexArray(system.shape);
         gl.bindBuffer(gl.ARRAY_BUFFER, system.buffer);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(0, count * FLOATS));
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.subarray(0, count * stride));
         gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
         gl.bindVertexArray(null);
+        if (inDepth) {
+          gl.disable(gl.DEPTH_TEST);
+          gl.depthMask(true);
+        }
       }
 
       if (!renderers.length) renderers.push({ orientation: 'screen' });
@@ -2177,6 +2378,7 @@
       });
       var ownStep = system.step, ownDraw = system.draw, ownSettle = system.settle;
       system.step = function (seconds) {
+        if (stopped) return;
         ownStep(seconds);
         system.children.forEach(function (child) { child.step(seconds); });
       };

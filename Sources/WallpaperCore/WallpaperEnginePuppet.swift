@@ -116,6 +116,7 @@ struct WallpaperEnginePuppet {
     /// faces (3) and its place in the picture (2). Nil for a picture that bends, and for a
     /// model whose corners do not say which way they face.
     var solid: [Float]?
+    var tangents: Data?
     /// The material the file names, as the scene's files have it.
     var material: String?
     /// A model in three dimensions made of several parts, each drawn with a material of its
@@ -126,6 +127,7 @@ struct WallpaperEnginePuppet {
         var material: String
         var solid: [Float]
         var triangles: [UInt32]
+        var tangents: Data?
     }
     /// The triangles of the first part of a model in three dimensions whose file counts its
     /// corners in four bytes — a part of more than 65 536 corners, a planet; `triangles` is
@@ -141,6 +143,7 @@ struct WallpaperEnginePuppet {
         /// bones and their four weights.
         var corners: [Float]
         var triangles: [UInt32]
+        var tangents: Data?
     }
 
     var triangles: [UInt16]
@@ -186,6 +189,9 @@ struct WallpaperEnginePuppet {
                 triangles = mesh.triangles.map { UInt16($0) }
             }
             solid = mesh.solid
+            if let solid {
+                tangents = Self.tangentBytes(in: data, start: mesh.start, stride: mesh.size, count: solid.count / 8)
+            }
             bones = [Bone(parent: -1, matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])]
             // A model of several parts: each after the one before, with the material it is
             // drawn with first. The head of the file says how many there are.
@@ -390,7 +396,8 @@ struct WallpaperEnginePuppet {
             // What a puppet keeps after its triangles; nothing, for such a model.
             guard let first = reader.bytes(1), first.first == 0, let second = reader.bytes(1), second.first == 0,
                   let clips = reader.uint32(), clips == 0 else { return nil }
-            pieces.append(SkinnedPiece(material: material, corners: corners, triangles: triangles))
+            let tangents = tangentBytes(in: data, start: start, stride: 80, count: cornerCount)
+            pieces.append(SkinnedPiece(material: material, corners: corners, triangles: triangles, tangents: tangents))
         }
         return pieces
     }
@@ -548,7 +555,24 @@ struct WallpaperEnginePuppet {
         else {
             return nil
         }
-        return (Piece(material: material, solid: solid, triangles: mesh.triangles), mesh.end)
+        let tangents = tangentBytes(in: data, start: mesh.start, stride: mesh.size, count: solid.count / 8)
+        return (Piece(material: material, solid: solid, triangles: mesh.triangles, tangents: tangents), mesh.end)
+    }
+
+    /// In these two validated vertex layouts the normal is followed by a float4 tangent.
+    /// Keep its handedness and the original little-endian bytes separate from the legacy arrays.
+    private static func tangentBytes(in data: Data, start: Int, stride: Int, count: Int) -> Data? {
+        guard stride == 48 || stride == 80 else { return nil }
+        var result = Data(count: count * 16)
+        result.withUnsafeMutableBytes { (target: UnsafeMutableRawBufferPointer) in
+            data.withUnsafeBytes { (source: UnsafeRawBufferPointer) in
+                for vertex in 0..<count {
+                    let offset = start + vertex * stride + 24
+                    target[(vertex * 16)..<(vertex * 16 + 16)].copyBytes(from: source[offset..<(offset + 16)])
+                }
+            }
+        }
+        return result
     }
 
     /// The corners of a model in three dimensions: place, the way it faces, place in the picture.
@@ -655,7 +679,7 @@ struct WallpaperEnginePuppet {
         guard reader.seek(to: place),
               let id = reader.int32(), id >= 0, id < 100_000_000, reader.int32() != nil,
               let name = reader.textToZero(atMost: 1024), let mode = reader.textToZero(atMost: 16),
-              ["loop", "single", "mirror"].contains(mode.lowercased()),
+              mode.isEmpty || ["loop", "single", "mirror"].contains(mode.lowercased()),
               let framesPerSecond = reader.float32(), framesPerSecond > 0, framesPerSecond <= 1000,
               let length = reader.int32(), length > 0, length <= 1_000_000, reader.int32() != nil,
               let animated = reader.uint32(), Int(animated) == boneCount
@@ -678,7 +702,9 @@ struct WallpaperEnginePuppet {
             }
         }
         guard frames.allSatisfy(\.isFinite) else { return nil }
-        var animation = Animation(id: id, name: name, mode: mode.lowercased(), framesPerSecond: Double(framesPerSecond),
+        // MDLA0006 clips cut from another animation can have an empty mode.
+        // They still have an independent ID and a complete set of bone tracks.
+        var animation = Animation(id: id, name: name, mode: mode.isEmpty ? "loop" : mode.lowercased(), framesPerSecond: Double(framesPerSecond),
                                   length: length, frameCount: frameCount, frames: frames)
         func floats(_ packed: Data) -> [Float] {
             packed.withUnsafeBytes { raw in
@@ -697,6 +723,18 @@ struct WallpaperEnginePuppet {
                 animation.controls = controls
                 end = reader.offset
             }
+        }
+        // Some MDLA0006 puppets append a scalar track for every bone after
+        // the bounds. Walk the declared byte lengths rather than searching
+        // through several kilobytes of samples for the next clip header.
+        var extra = BinaryReader(data)
+        if extra.seek(to: end), extra.skip(30), extra.bytes(1)?.first == 1, boneCount > 0 {
+            var complete = true
+            for _ in 0..<boneCount {
+                guard extra.int32() != nil, let size = extra.uint32().map(Int.init),
+                      size == frameCount * 4, extra.skip(size) else { complete = false; break }
+            }
+            if complete { end = extra.offset }
         }
         // The tracks of blend shapes, if they read whole; else what follows is looked past.
         var tail = BinaryReader(data)
@@ -720,7 +758,9 @@ struct WallpaperEnginePuppet {
 
     /// The puppet as the page takes it: the long lists of numbers as text (base64 of the
     /// numbers' bytes, four to a number, the low byte first), which a page reads back at once.
-    var table: [String: Any] {
+    var table: [String: Any] { table(includeTangents: true) }
+
+    func table(includeTangents: Bool) -> [String: Any] {
         func packed(_ numbers: [Float]) -> String {
             var data = Data(capacity: numbers.count * 4)
             for number in numbers {
@@ -770,27 +810,30 @@ struct WallpaperEnginePuppet {
         }
         // A model in three dimensions, and the material its file names.
         if let solid { table["solid"] = packed(solid) }
+        if includeTangents { table["tangents"] = tangents?.base64EncodedString() }
         if let wideTriangles { table["wideTriangles"] = wide(wideTriangles) }
         if let material { table["material"] = material }
         if let skinned {
             table["skinned"] = skinned.map { piece -> [String: Any] in
-                var triangleData = Data(capacity: piece.triangles.count * 4)
-                for corner in piece.triangles {
-                    withUnsafeBytes(of: corner.littleEndian) { triangleData.append(contentsOf: $0) }
-                }
-                return ["material": piece.material, "corners": packed(piece.corners), "triangles": triangleData.base64EncodedString()]
+                var row: [String: Any] = ["material": piece.material, "corners": packed(piece.corners), "triangles": wide(piece.triangles)]
+                if includeTangents { row["tangents"] = piece.tangents?.base64EncodedString() }
+                return row
             }
         }
         if !pieces.isEmpty {
             table["pieces"] = pieces.map { piece -> [String: Any] in
+                var row: [String: Any] = ["material": piece.material, "solid": packed(piece.solid)]
+                if includeTangents { row["tangents"] = piece.tangents?.base64EncodedString() }
                 if piece.triangles.contains(where: { $0 > UInt32(UInt16.max) }) {
-                    return ["material": piece.material, "solid": packed(piece.solid), "wideTriangles": wide(piece.triangles)]
+                    row["wideTriangles"] = wide(piece.triangles)
+                } else {
+                    var triangleData = Data(capacity: piece.triangles.count * 2)
+                    for corner in piece.triangles {
+                        withUnsafeBytes(of: UInt16(corner).littleEndian) { triangleData.append(contentsOf: $0) }
+                    }
+                    row["triangles"] = triangleData.base64EncodedString()
                 }
-                var triangleData = Data(capacity: piece.triangles.count * 2)
-                for corner in piece.triangles {
-                    withUnsafeBytes(of: UInt16(corner).littleEndian) { triangleData.append(contentsOf: $0) }
-                }
-                return ["material": piece.material, "solid": packed(piece.solid), "triangles": triangleData.base64EncodedString()]
+                return row
             }
         }
         return table

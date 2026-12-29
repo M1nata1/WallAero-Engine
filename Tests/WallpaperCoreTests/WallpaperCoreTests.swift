@@ -1694,7 +1694,7 @@ final class WallpaperEngineSceneTests: XCTestCase {
     /// animation.
     private func puppet(triangle: [UInt16] = [0, 1, 2], bones: [UInt32] = [0, 1, 1], newer: Bool = false,
                         attachedTo attachmentBone: UInt16? = nil, clipped: Bool = false, sway: String = "",
-                        deep: Bool = false, limb: Bool = false, shaped: Bool = false) -> Data {
+                        deep: Bool = false, limb: Bool = false, shaped: Bool = false, skinned: Bool = false) -> Data {
         func float(_ value: Float) -> Data { withUnsafeBytes(of: value.bitPattern.littleEndian) { Data($0) } }
         var file = Data("MDLV00\(newer ? 23 : 13)\0".utf8)
         let head: [Data] = [number(0x0180_0009), number(1), number(1), Data("materials/Sky.json\0".utf8), number(0)]
@@ -1726,7 +1726,9 @@ final class WallpaperEngineSceneTests: XCTestCase {
         for corner in triangle {
             file += withUnsafeBytes(of: corner.littleEndian) { Data($0) }
         }
-        if newer {
+        if skinned {
+            file += Data(count: 6)
+        } else if newer {
             // Which of the triangles belong together: before that, if clipped, a block of the
             // corners' places once more; after it, the part shown only within itself.
             var parts: [Data] = clipped ? [Data([1]), number(1), number(12), Data(count: 12)] : [Data([0])]
@@ -1824,6 +1826,19 @@ final class WallpaperEngineSceneTests: XCTestCase {
         return file
     }
 
+    func testSkinnedModelPreservesTangentStreamSeparatelyFromBoneWeights() throws {
+        let read = try XCTUnwrap(WallpaperEnginePuppet(data: puppet(newer: true, skinned: true)))
+        let part = try XCTUnwrap(read.skinned?.first)
+        XCTAssertEqual(part.corners.count, 3 * 16)
+        XCTAssertEqual(Array(part.corners[24..<32]), [1, 0, 0, 0, 1, 0, 0, 0])
+        let expected = Array(repeating: [1, 0, 0, 1] as [Float], count: 3).flatMap { $0 }.withUnsafeBytes { Data($0) }
+        XCTAssertEqual(part.tangents, expected)
+        let rows = try XCTUnwrap(read.table["skinned"] as? [[String: Any]])
+        XCTAssertEqual(rows.first?["tangents"] as? String, expected.base64EncodedString())
+        let compact = try XCTUnwrap(read.table(includeTangents: false)["skinned"] as? [[String: Any]])
+        XCTAssertNil(compact.first?["tangents"])
+    }
+
     func testALimbBendsTowardsItsControllers() throws {
         let read = try XCTUnwrap(WallpaperEnginePuppet(data: puppet(newer: true, sway: #"{"ik":true,"ikd":1}"#, limb: true)))
         XCTAssertEqual(read.controllers, [WallpaperEnginePuppet.Controller(bone: 1, orients: true, x: 1, y: 4),
@@ -1854,6 +1869,38 @@ final class WallpaperEngineSceneTests: XCTestCase {
         let plain = try XCTUnwrap(WallpaperEnginePuppet(data: puppet(newer: true, deep: true)))
         XCTAssertTrue(plain.blendShapes.isEmpty)
         XCTAssertTrue(plain.shapeSlots.isEmpty)
+    }
+
+    func testEmptyClipModeDoesNotDiscardTheClipOrFollowingAnimations() throws {
+        var data = puppet(newer: true)
+        let mode = try XCTUnwrap(data.range(of: Data("Loop\0".utf8)))
+        data.replaceSubrange(mode, with: [UInt8(0)])
+        let read = try XCTUnwrap(WallpaperEnginePuppet(data: data))
+        XCTAssertEqual(read.animations.map(\.id), [51, 52])
+        XCTAssertEqual(read.animations.map(\.mode), ["loop", "single"])
+        XCTAssertEqual(read.animations.first?.frames.count, 36)
+    }
+
+    func testPerBoneScalarTracksDoNotHideTheNextAnimation() throws {
+        var data = puppet(newer: true)
+        func word(_ n: UInt32) -> Data { withUnsafeBytes(of: n.littleEndian) { Data($0) } }
+        let marker = try XCTUnwrap(data.range(of: Data("Sway\0Loop\0".utf8)))
+        let next = try XCTUnwrap(data.range(of: Data("动画 2\0single\0".utf8)))
+        // Extend the first clip to 81 samples. Its two scalar tracks alone
+        // exceed the reader's bounded search for the next animation.
+        var payload = word(80) + word(0) + word(2)
+        for _ in 0..<2 {
+            payload += word(0) + word(81 * 36) + Data(count: 81 * 36)
+        }
+        payload += Data(count: 30) + Data([1])
+        for _ in 0..<2 {
+            payload += word(0) + word(81 * 4) + Data(count: 81 * 4)
+        }
+        payload += word(0)
+        data.replaceSubrange((marker.upperBound + 4)..<(next.lowerBound - 8), with: payload)
+        let read = try XCTUnwrap(WallpaperEnginePuppet(data: data))
+        XCTAssertEqual(read.animations.map(\.id), [51, 52])
+        XCTAssertEqual(read.animations.map(\.frameCount), [81, 2])
     }
 
     func testAPuppetIsReadWithItsBonesAndAnimations() throws {

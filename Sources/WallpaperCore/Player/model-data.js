@@ -45,6 +45,10 @@
       }
       var material = change.material === undefined ? (old && old.material) : change.material;
       if (typeof material === 'string' && ctx.workshopAsset) material = ctx.workshopAsset(material);
+      if (material && (!old || replacing || material !== old.material)) {
+        var pass = ctx.materialPass(material);
+        if (pass && ctx.checkModelInputs) ctx.checkModelInputs(pass, offsets);
+      }
       var next = { format: format.slice(), offsets: offsets, stride: stride, count: count, material: material,
                    vertices: vertices, indices: indices, dynamic: change.isVertexBufferDynamic,
                    dynamicIndex: change.isIndexBufferDynamic };
@@ -60,8 +64,8 @@
       if (part.ibo) gl.deleteBuffer(part.ibo);
     }
 
-    // The standard model shader takes position, normal and UV. Extra attributes
-    // still contribute to the stride, even when a material doesn't use them.
+    // Supply missing standard attributes without dropping optional data. Keep
+    // the original CPU layout for bounds, validation and later applyData calls.
     function upload(part, old) {
       var fresh = !old;
       part.shape = fresh ? gl.createVertexArray() : old.shape;
@@ -69,28 +73,31 @@
       gl.bindVertexArray(part.shape);
       if (fresh || part.vertices !== old.vertices) {
         part.vertices = part.vertices.slice();
-        var data = part.vertices, stride = part.stride, normal = part.offsets.normal, uv = part.offsets.uv;
-        if (normal === undefined || uv === undefined) {
-          data = new Float32Array(part.count * 8);
+        var data = part.vertices, stride = part.stride;
+        var offsets = Object.assign({}, part.offsets);
+        if (offsets.normal === undefined) { offsets.normal = stride; stride += 3; }
+        if (offsets.uv === undefined) { offsets.uv = stride; stride += 2; }
+        if (stride !== part.stride) {
+          data = new Float32Array(part.count * stride);
           for (var i = 0; i < part.count; i++) {
-            var start = i * stride, at = i * 8;
-            data[at] = part.vertices[start]; data[at + 1] = part.vertices[start + 1]; data[at + 2] = part.vertices[start + 2];
-            if (normal === undefined) data[at + 5] = 1;
-            else for (var axis = 0; axis < 3; axis++) data[at + 3 + axis] = part.vertices[start + normal + axis];
-            if (uv !== undefined) {
-              data[at + 6] = part.vertices[start + uv];
-              data[at + 7] = part.vertices[start + uv + 1];
-            }
+            var start = i * part.stride, at = i * stride;
+            for (var j = 0; j < part.stride; j++) data[at + j] = part.vertices[start + j];
+            if (part.offsets.normal === undefined) data[at + offsets.normal + 2] = 1;
           }
-          stride = 8; normal = 3; uv = 6;
         }
         gl.bindBuffer(gl.ARRAY_BUFFER, part.vbo);
         if (fresh) {
           gl.bufferData(gl.ARRAY_BUFFER, data, part.dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
-          [[0, 3, 0], [8, 3, normal], [1, 2, uv]].forEach(function (attr) {
-            gl.enableVertexAttribArray(attr[0]);
-            gl.vertexAttribPointer(attr[0], attr[1], gl.FLOAT, false, stride * 4, attr[2] * 4);
-          });
+          function bind(slot, size, offset) {
+            if (offset === undefined) return;
+            gl.enableVertexAttribArray(slot);
+            gl.vertexAttribPointer(slot, size, gl.FLOAT, false, stride * 4, offset * 4);
+          }
+          bind(0, 3, offsets.position);
+          bind(8, 3, offsets.normal);
+          bind(1, 2, offsets.uv);
+          bind(3, 4, offsets.color);
+          bind(11, 4, offsets.tangentSigned);
         } else gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
       }
       if (part.indices) {

@@ -156,7 +156,7 @@
   }
 
 
-  // The particle noise fields use Perlin's fixed permutation. The one-dimensional
+  // The unseeded particle fields use Perlin's fixed permutation. The one-dimensional
   // field steers new particles, the two-dimensional one offsets their starting
   // positions, and turbulence samples the three-dimensional field on each axis.
   var particlePermutation = [
@@ -190,12 +190,20 @@
   function noise2Corner(i, j, x, y, seed) {
     var t = 0.5 - x * x - y * y;
     if (t <= 0) return 0;
-    var h = particlePermutation[(i + particlePermutation[(j + (seed || 0)) & 255]) & 255] & 63;
-    // Remapping uses a separate set of gradients for each particle and octave.
-    var swap = seed === undefined ? h >= 4 : (h & 4) !== 0;
-    var u = swap ? y : x, v = swap ? x : y;
-    var slope = seed === undefined ? 2 : 1 + Math.SQRT2;
-    return t * t * t * t * ((h & 1 ? -u : u) + slope * (h & 2 ? -v : v));
+    if (seed !== undefined) {
+      // Running remaps need more gradient combinations than a shifted
+      // permutation can supply. Hash the lattice point so adjacent triangles
+      // share their corners, and keep the signs tied to the coordinate axes.
+      var hash = Math.imul(seed ^ Math.imul(i, 501125321) ^ Math.imul(j, 1136930381), 0x27d4eb2d);
+      hash ^= hash >>> 15;
+      if (hash & 1) x = -x;
+      if (hash & 2) y = -y;
+      var slope = 1 + Math.SQRT2;
+      return t * t * t * t * (hash & 4 ? slope * x + y : x + slope * y);
+    }
+    var h = particlePermutation[(i + particlePermutation[j & 255]) & 255] & 63;
+    var u = h >= 4 ? y : x, v = h >= 4 ? x : y;
+    return t * t * t * t * ((h & 1 ? -u : u) + 2 * (h & 2 ? -v : v));
   }
   function particleNoise2(x, y, seed) {
     var skew = (x + y) * (Math.sqrt(3) - 1) / 2;
@@ -213,10 +221,11 @@
   function particleOctaves(x, y, count, seed) {
     var sum = 0, weight = 1, total = 0;
     for (var i = 0; i < count; i++) {
-      sum += weight * particleNoise2(x, y, seed === undefined ? undefined : seed + i);
+      sum += weight * (y === undefined ? particleNoise1(x) :
+        particleNoise2(x, y, seed === undefined ? undefined : seed + i));
       total += weight;
       x *= 2;
-      y *= 2;
+      if (y !== undefined) y *= 2;
       weight *= 0.5;
     }
     return sum / total;

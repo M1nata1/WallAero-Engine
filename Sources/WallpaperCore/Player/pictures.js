@@ -139,7 +139,8 @@
     function refresh(thing, all) {
       Object.keys(thing.lives).forEach(function (name) {
         var value = thing.lives[name];
-        if (!wantsReading(value, all)) return;
+        // An earlier script may have removed an animation layer and its properties.
+        if (!value || !wantsReading(value, all)) return;
         var script = value.script;
         // What a script has set by itself meanwhile is what it carries on from.
         if (script && script.made !== undefined) value.now = thing.state[name];

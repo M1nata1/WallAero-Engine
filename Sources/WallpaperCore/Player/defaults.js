@@ -172,9 +172,9 @@
           "phasemin": 0,
           "phasemax": 0.1,
           "right": [
-            1,
             0,
-            0
+            0,
+            1
           ]
         },
         "mapsequencearoundcontrolpoint": {

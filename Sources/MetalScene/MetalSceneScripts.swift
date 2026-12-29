@@ -23,7 +23,7 @@ enum MetalSceneScripts {
         LINEAR_MIPMAP_NEAREST: 0x2701, NEAREST_MIPMAP_LINEAR: 0x2702, LINEAR_MIPMAP_LINEAR: 0x2703, TEXTURE_MAG_FILTER: 0x2800,
         TEXTURE_MIN_FILTER: 0x2801, TEXTURE_WRAP_S: 0x2802, TEXTURE_WRAP_T: 0x2803, TEXTURE_2D: 0x0DE1, TEXTURE0: 0x84C0,
         REPEAT: 0x2901, CLAMP_TO_EDGE: 0x812F, MIRRORED_REPEAT: 0x8370, FLOAT_VEC2: 0x8B50, FLOAT_VEC3: 0x8B51, FLOAT_VEC4: 0x8B52,
-        INT_VEC2: 0x8B53, INT_VEC3: 0x8B54, INT_VEC4: 0x8B55, BOOL: 0x8B56, FLOAT_MAT2: 0x8B5A, FLOAT_MAT3: 0x8B5B, FLOAT_MAT4: 0x8B5C,
+        INT_VEC2: 0x8B53, INT_VEC3: 0x8B54, INT_VEC4: 0x8B55, BOOL: 0x8B56, FLOAT_MAT2: 0x8B5A, FLOAT_MAT3: 0x8B5B, FLOAT_MAT4: 0x8B5C, FLOAT_MAT4x3: 0x8B6A,
         SAMPLER_2D: 0x8B5E, FRAMEBUFFER: 0x8D40, RENDERBUFFER: 0x8D41, READ_FRAMEBUFFER: 0x8CA8, DRAW_FRAMEBUFFER: 0x8CA9,
         COLOR_ATTACHMENT0: 0x8CE0, DEPTH_ATTACHMENT: 0x8D00, FRAMEBUFFER_COMPLETE: 0x8CD5, NONE: 0, NO_ERROR: 0,
         UNPACK_FLIP_Y_WEBGL: 0x9240, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 0x9241, UNPACK_COLORSPACE_CONVERSION_WEBGL: 0x9243,
@@ -151,7 +151,7 @@ enum MetalSceneScripts {
         gl.uniform1fv = gl.uniform2fv = gl.uniform3fv = gl.uniform4fv = function (l, values) { vector(l, values, false); };
         gl.uniform1iv = function (l, values) { vector(l, values, true); };
         function matrix(l, transpose, values) { vector(l, values, false); }
-        gl.uniformMatrix2fv = gl.uniformMatrix3fv = gl.uniformMatrix4fv = matrix;
+        gl.uniformMatrix2fv = gl.uniformMatrix3fv = gl.uniformMatrix4fv = gl.uniformMatrix4x3fv = matrix;
 
         gl.bindFramebuffer = function (target, fb) { put(1, target, id(fb)); };
         gl.bindVertexArray = function (va) { put(2, id(va)); };
@@ -160,6 +160,8 @@ enum MetalSceneScripts {
         gl.viewport = function (x, y, w, h) { put(5, x, y, w, h); };
         gl.scissor = function () {};
         gl.colorMask = function () {};
+        gl.SAMPLE_ALPHA_TO_COVERAGE = 0x809E;
+        gl.multisampleScene = function () { put(44); };
         gl.enable = function (cap) { put(6, cap); };
         gl.disable = function (cap) { put(7, cap); };
         gl.bindBuffer = function (target, buffer) { put(8, target, id(buffer)); };

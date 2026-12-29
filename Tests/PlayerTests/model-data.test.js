@@ -7,21 +7,22 @@ const vm = require('node:vm');
 
 function modelScene() {
   const page = vm.createContext({ editorClock: { on: false }, note: assert.fail, Float32Array, Uint16Array, Uint32Array });
-  for (const name of ['values', 'defaults', 'script-math', 'scripts', 'scene-scripts', 'model-data', 'models']) {
+  for (const name of ['values', 'defaults', 'shader-headers', 'glsl', 'effects', 'script-math', 'scripts', 'scene-scripts', 'model-data', 'models']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../../Sources/WallpaperCore/Player', name + '.js'), 'utf8'), page);
   }
-  const live = new Set(), updates = [], allocations = [];
+  const live = new Set(), updates = [], allocations = [], attributes = new Map();
   function make() { const item = {}; live.add(item); return item; }
   function remove(item) { assert.ok(live.delete(item), 'double deletion'); }
   const gl = {
     createBuffer: make, deleteBuffer: remove, createVertexArray: make, deleteVertexArray: remove,
-    bindVertexArray() {}, bindBuffer() {}, enableVertexAttribArray() {}, vertexAttribPointer() {},
+    bindVertexArray() {}, bindBuffer() {}, enableVertexAttribArray() {},
+    vertexAttribPointer(slot, size, type, normalized, stride, offset) { attributes.set(slot, [size, stride, offset]); },
     bufferData(target, data) { allocations.push(data.slice()); },
     bufferSubData(target, offset, data) { updates.push(data.slice()); },
     UNSIGNED_INT: 5125, UNSIGNED_SHORT: 5123,
   };
   const ctx = {
-    scripts: [], general: {}, objects: [], things: [], shared: {}, byId: {}, gl,
+    scripts: [], general: {}, files: {}, objects: [], things: [], shared: {}, byId: {}, gl,
     link: () => ({}), changed() {}, settleIn() {}, workshopAsset: name => name, materialPass: () => ({}),
     add(said) {
       const thing = { name: said.name, said, id: said.id, state: { origin: said.origin.split(' ').map(Number) } };
@@ -31,7 +32,7 @@ function modelScene() {
       return ctx.buildModel(said, thing);
     },
   };
-  Object.assign(ctx, page.makeSceneScripts(ctx), page.makeModels(ctx));
+  Object.assign(ctx, page.makeEffects(ctx), page.makeSceneScripts(ctx), page.makeModels(ctx));
   const script = { kind: 'flag', said: { script: `
     export function init() {
       shared.scene = thisScene;
@@ -47,8 +48,43 @@ function modelScene() {
     }
   ` } };
   ctx.readyScript(script, true);
-  return { ctx, script, live, updates, allocations, ...ctx.shared };
+  return { ctx, script, live, updates, allocations, attributes, ...ctx.shared };
 }
+
+test('compact dynamic layouts preserve tangent sign and color while supplying normal and UV defaults', () => {
+  const { scene, attributes, allocations, updates } = modelScene();
+  const vertex = [1, 2, 3, 1, 0, 0, -1, 0.25, 0.5, 0.75, 1];
+  const vertices = new Float32Array([...vertex, ...vertex, ...vertex]);
+  const mesh = scene.createModelData({ shapes: [{
+    vertexFormat: ['position', 'tangentSigned', 'color'], vertexBuffer: vertices,
+  }] });
+  assert.deepEqual(attributes.get(11), [4, 64, 12]);
+  assert.deepEqual(attributes.get(3), [4, 64, 28]);
+  assert.deepEqual(attributes.get(8), [3, 64, 44]);
+  assert.deepEqual(attributes.get(1), [2, 64, 56]);
+  assert.deepEqual(Array.from(allocations.at(-1).slice(0, 16)), [...vertex, 0, 0, 1, 0, 0]);
+  vertices[11 + 6] = 1;
+  vertices[11 + 7] = 0.875;
+  mesh.applyData({ vertexBuffer: vertices });
+  assert.deepEqual(Array.from(updates[0].slice(16 + 6, 16 + 8)), [1, 0.875]);
+});
+
+test('model data checks active shader attributes before committing any shape', () => {
+  const { ctx, mesh, live, allocations, updates } = modelScene();
+  ctx.files['shaders/probe.vert'] = '#include "inputs.h"\nattribute vec3 a_Position;';
+  ctx.files['shaders/inputs.h'] = '#if COLOR\nattribute vec4 a_Color;\n#endif\n#if TANGENT\nattribute vec4 a_Tangent4;\n#endif';
+  ctx.files['shaders/probe.frag'] = 'void main() {}';
+  ctx.materialPass = name => ({ shader: 'probe', combos: { [name]: 1 } });
+  mesh.applyData({ material: 'PLAIN' });
+  for (const [combo, attr] of [['COLOR', 'a_Color'], ['TANGENT', 'a_Tangent4']]) {
+    assert.throws(() => mesh.replaceData([{}, {
+      vertexFormat: ['position'], vertexBuffer: new Float32Array(9), material: combo,
+    }]), new RegExp('Shader expecting more vertex data.*' + attr));
+  }
+  assert.equal(live.size, 3);
+  assert.equal(allocations.length, 2);
+  assert.equal(updates.length, 0);
+});
 
 test('one dynamic mesh updates both layers and lives until its last layer is removed', () => {
   const { ctx, script, scene, mesh, live, updates, allocations } = modelScene();
@@ -106,4 +142,21 @@ test('applyData copies the supplied data and honors the optional bounding box', 
   vertices[0] = 10;
   assert.equal(ctx.scriptModels.get(model).parts[0].vertices[0], 3);
   assert.equal(ctx.objects[0].bounds.radius, Math.hypot(2, 2, 2));
+});
+
+test('coverage selects the same vertex inputs at shape validation and shader compilation', () => {
+  const { ctx, mesh } = modelScene();
+  ctx.files['shaders/coverage.vert'] = [
+    'attribute vec3 a_Position;',
+    '#if ALPHATOCOVERAGE',
+    'attribute vec4 a_Color;',
+    '#endif',
+  ].join('\n');
+  ctx.files['shaders/coverage.frag'] = 'void main() { gl_FragColor = vec4(1.0); }';
+  ctx.materialPass = blending => ({ shader: 'coverage', blending });
+  mesh.applyData({ material: 'normal' });
+  assert.throws(() => mesh.applyData({ material: 'alphatocoverage' }), /Missing a_Color/);
+  mesh.replaceData({
+    material: 'alphatocoverage', vertexFormat: ['position', 'color'], vertexBuffer: new Float32Array(21),
+  });
 });

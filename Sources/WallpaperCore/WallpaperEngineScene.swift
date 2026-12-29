@@ -66,6 +66,8 @@ public enum WallpaperEngineScene {
         var soundFiles: [String: String] = [:]
         var fontFiles: [String: String] = [:]
         var puppets: [String: Any] = [:]
+        // Only project vertex shaders consume the extra 16 bytes per model vertex.
+        let hasVertexShader = package.names.contains { $0.lowercased().hasSuffix(".vert") }
         var number = 0
         // Files are named after what is in them, so that laying a scene out again — the editor
         // does after every change — writes only what is new. What a texture was read as is kept
@@ -139,7 +141,7 @@ public enum WallpaperEngineScene {
             case "mdl":
                 // A picture that bends. One that cannot be read is shown as the plain picture.
                 guard let data = package.data(named: name), let puppet = WallpaperEnginePuppet(data: data) else { continue }
-                puppets[key] = puppet.table
+                puppets[key] = puppet.table(includeTangents: hasVertexShader)
             case "mp3", "wav", "ogg", "m4a", "aac", "flac":
                 guard let data = package.data(named: name) else { continue }
                 try files.createDirectory(at: sounds, withIntermediateDirectories: true)

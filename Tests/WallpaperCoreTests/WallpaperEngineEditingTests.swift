@@ -508,7 +508,12 @@ final class WallpaperEngineModelPartsTests: XCTestCase {
         XCTAssertEqual(read.pieces.map(\.material), ["materials/models/doll/hair.json"])
         XCTAssertEqual(read.pieces.first?.solid.first, 1)
         XCTAssertEqual(read.pieces.first?.triangles, [0, 1, 2])
-        XCTAssertEqual((read.table["pieces"] as? [[String: Any]])?.count, 1)
+        let parts = try XCTUnwrap(read.table["pieces"] as? [[String: Any]])
+        XCTAssertEqual(parts.count, 1)
+        let expected = Array(repeating: [1, 0, 0, 1] as [Float], count: 3).flatMap { $0 }.withUnsafeBytes { Data($0).base64EncodedString() }
+        XCTAssertEqual(read.table["tangents"] as? String, expected)
+        XCTAssertEqual(parts.first?["tangents"] as? String, expected)
+        XCTAssertNil(read.table(includeTangents: false)["tangents"])
     }
 
     func testAModelOfMoreCornersThanTwoBytesCountIsRead() throws {

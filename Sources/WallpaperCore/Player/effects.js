@@ -26,14 +26,7 @@
       return fragment;
     }
 
-    function buildPass(shaderName, combos, constants, slotTextures, what, owner) {
-      var vertexSource = files['shaders/' + key(shaderName) + '.vert'];
-      var fragmentSource = files['shaders/' + key(shaderName) + '.frag'];
-      if (typeof vertexSource !== 'string' || typeof fragmentSource !== 'string') {
-        note(what + ': the shader ' + shaderName + ' is not in the scene');
-        return null;
-      }
-      fragmentSource = ownUniforms(vertexSource, fragmentSource);
+    function layout(vertexSource, fragmentSource, combos, slotTextures) {
       var said = annotations(vertexSource + '\n' + fragmentSource + '\n' + headersOf(vertexSource + '\n' + fragmentSource, files));
       var defines = {};
       Object.keys(said.combos).forEach(function (name) { defines[name] = said.combos[name]; });
@@ -47,9 +40,30 @@
         defaults[Number(slot[1])] = about['default'];
         if (about.combo && slotTextures[Number(slot[1])]) defines[about.combo] = 1;
       });
-      var program = null;
+      return { said: said, defines: defines, defaults: defaults };
+    }
+
+    // WE rejects the shape at creation, before any layer or GL buffer exists.
+    // Resolve the same includes, material switches and texture combos as buildPass.
+    ctx.checkModelInputs = function (pass, offsets, bones) {
+      var base = 'shaders/' + key(pass.shader);
+      var vertex = files[base + '.vert'], fragment = files[base + '.frag'];
+      if (typeof vertex !== 'string' || typeof fragment !== 'string') return;
+      var options = layout(vertex, fragment, modelCombos(pass, bones), pass.textures || []);
+      var active = preprocess(vertex, Object.assign({ GLSL: 1 }, options.defines), files, {});
+      var fields = { a_Color: 'color', a_Tangent4: 'tangentSigned', a_Normal: 'normal', a_TexCoord: 'uv',
+                     a_BlendIndices: 'indices', a_BlendWeights: 'weights' };
+      var attributes = /\battribute\s+(?:(?:lowp|mediump|highp)\s+)?\w+\s+(\w+)/g, match;
+      while ((match = attributes.exec(active))) {
+        var field = fields[match[1]];
+        if (field && offsets[field] === undefined) throw new SyntaxError('Shader expecting more vertex data. Missing ' + match[1]);
+      }
+    };
+
+    function compilePass(vertexSource, fragmentSource, defines, what, coverage) {
+      var program;
       try {
-        var sources = { vertex: translate(vertexSource, 'vertex', defines, files), fragment: translate(fragmentSource, 'fragment', defines, files) };
+        var sources = { vertex: translate(vertexSource, 'vertex', defines, files), fragment: translate(fragmentSource, coverage ? 'coverage' : 'fragment', defines, files) };
         // A shader the compiler refuses is mended by what it said and tried again, a few times.
         for (var attempt = 0; attempt < 24 && !program; attempt++) {
           program = link(sources.vertex, sources.fragment, what, true);
@@ -75,7 +89,26 @@
         note(what + ': ' + error.message);
         return null;
       }
-      if (!program) return null;
+      return program;
+    }
+
+    function buildPass(shaderName, combos, constants, slotTextures, what, owner, cache, coverage) {
+      var vertexSource = files['shaders/' + key(shaderName) + '.vert'];
+      var fragmentSource = files['shaders/' + key(shaderName) + '.frag'];
+      if (typeof vertexSource !== 'string' || typeof fragmentSource !== 'string') {
+        note(what + ': the shader ' + shaderName + ' is not in the scene');
+        return null;
+      }
+      fragmentSource = ownUniforms(vertexSource, fragmentSource);
+      var options = layout(vertexSource, fragmentSource, combos, slotTextures);
+      var said = options.said, defines = options.defines, defaults = options.defaults;
+      var cacheKey = cache && JSON.stringify([shaderName, defines, coverage]);
+      var program = cache && cache.get(cacheKey);
+      if (!program) {
+        program = compilePass(vertexSource, fragmentSource, defines, what, coverage);
+        if (!program) return null;
+        if (cache) cache.set(cacheKey, program);
+      }
       var pass = { program: program, moving: false, values: [], lives: [], slots: [], defaults: defaults };
       Object.keys(program.uniforms).forEach(function (name) {
         var uniform = program.uniforms[name];
@@ -181,6 +214,18 @@
         gl.viewport(0, 0, target.width, target.height);
         gl.disable(gl.BLEND);
       }
+      bindPass(pass, target, inputs, layer, onScreen, straight);
+      gl.bindVertexArray(passShape);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      pass.slots.forEach(function (slot) { gl.bindSampler(slot, null); });
+      if (straight && straight.tests) {
+        gl.disable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+      }
+    }
+
+    // Shared uniforms and texture slots for effect quads and model meshes.
+    function bindPass(pass, target, inputs, layer, onScreen, straight, matrices) {
       gl.useProgram(pass.program.program);
       var context = { width: target.nominalWidth || target.width, height: target.nominalHeight || target.height, resolutions: [] };
       pass.slots.forEach(function (slot) {
@@ -196,12 +241,16 @@
         var uniform = value.uniform;
         if (value.name === 'wallaero_Flip') {
           // The place in the world already turns the scene's rows over.
-          gl.uniform1f(uniform.location, straight ? 1 : -1);
+          gl.uniform1f(uniform.location, straight || matrices ? 1 : -1);
+        } else if (matrices && matrices.g_Bones && value.name === 'g_Bones' && uniform.type === gl.FLOAT_MAT4x3) {
+          gl.uniformMatrix4x3fv(uniform.location, false, matrices.g_Bones.subarray(0, uniform.size * 12));
         } else if (uniform.type === gl.FLOAT_MAT4) {
           // An effect is drawn onto its layer's own picture, which needs no placing; how the
           // layer itself stands on the scene — how large, how turned — a shader may ask.
           var asked = IDENTITY;
-          if (value.name === 'g_ModelViewProjectionMatrix' && straight) {
+          if (matrices && matrices[value.name] && matrices[value.name].length === 16) {
+            asked = matrices[value.name];
+          } else if (value.name === 'g_ModelViewProjectionMatrix' && straight) {
             // The pass's corners, ±1, to the layer's, ±½ of its size.
             asked = new Float32Array(straight.place);
             [0, 1, 2, 3, 4, 5, 6, 7].forEach(function (index) { asked[index] *= 0.5; });
@@ -226,20 +275,18 @@
           }
           gl.uniformMatrix4fv(uniform.location, false, asked);
         } else if (uniform.type === gl.FLOAT_MAT3) {
-          gl.uniformMatrix3fv(uniform.location, false, new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]));
+          var normal = matrices && (value.name === 'g_NormalMatrix' || value.name === 'g_NormalModelMatrix') ? matrices.g_NormalMatrix : null;
+          gl.uniformMatrix3fv(uniform.location, false, normal || new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]));
         } else {
           var values = engineValue(value.name, context) || (value.live ? value.live.now : null);
           if (values) setUniform(uniform, values);
         }
       });
-      gl.bindVertexArray(passShape);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      pass.slots.forEach(function (slot) { gl.bindSampler(slot, null); });
-      if (straight && straight.tests) {
-        gl.disable(gl.DEPTH_TEST);
-        gl.depthMask(true);
-      }
     }
+
+    ctx.bindModelPass = function (pass, target, inputs, matrices) {
+      bindPass(pass, target, inputs, null, null, null, matrices);
+    };
 
     return { buildPass: buildPass, withLooks: withLooks, drawPass: drawPass };
   }

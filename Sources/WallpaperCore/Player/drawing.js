@@ -1,6 +1,6 @@
   // Drawing: made by play() with what it shares (`ctx`), handing back what the rest of it uses.
   function makeDrawing(ctx) {
-    var gl = ctx.gl, flat = ctx.flat, showFilms = ctx.showFilms, general = ctx.general, inDepth = ctx.inDepth, objects = ctx.objects, things = ctx.things, motions = ctx.motions, tellAnimationEvents = ctx.tellAnimationEvents, serveScripts = ctx.serveScripts, tellNoMedia = ctx.tellNoMedia, put = ctx.put, FILL = ctx.FILL, freeLook = ctx.freeLook, activeCamera = ctx.activeCamera, pathLook = ctx.pathLook, standing = ctx.standing, refresh = ctx.refresh, isMoving = ctx.isMoving, isLively = ctx.isLively, look = ctx.look, glow = ctx.glow, resize = ctx.resize;
+    var gl = ctx.gl, flat = ctx.flat, showFilms = ctx.showFilms, general = ctx.general, inDepth = ctx.inDepth, objects = ctx.objects, things = ctx.things, motions = ctx.motions, tellAnimationEvents = ctx.tellAnimationEvents, serveScripts = ctx.serveScripts, put = ctx.put, FILL = ctx.FILL, freeLook = ctx.freeLook, activeCamera = ctx.activeCamera, pathLook = ctx.pathLook, standing = ctx.standing, refresh = ctx.refresh, isMoving = ctx.isMoving, isLively = ctx.isLively, look = ctx.look, glow = ctx.glow, resize = ctx.resize;
     // --- Drawing ----------------------------------------------------------
 
     ctx.frames = 0;
@@ -19,6 +19,13 @@
       if (!keeps) {
         gl.clearColor(ctx.clear[0], ctx.clear[1], ctx.clear[2], 1);
         gl.clear(gl.COLOR_BUFFER_BIT);
+      }
+      // Only the main scene needs persistent color and depth samples. A
+      // script can add the first model after playback has already started.
+      if (gl.multisampleScene && !ctx.sceneTarget.samplesRequested && objects.some(function (o) { return o.isModel; })) {
+        ctx.depthOf(ctx.sceneTarget);
+        gl.multisampleScene();
+        ctx.sceneTarget.samplesRequested = true;
       }
       ctx.surface = { target: ctx.sceneTarget, copy: ctx.copyTarget, width: ctx.sceneWidth, height: ctx.sceneHeight, left: 0, bottom: 0 };
       // In a scene in three dimensions, as Wallpaper Engine sorts it: first every model's parts
@@ -157,7 +164,6 @@
       ctx.scripts.slice().forEach(function (script) {
         if (script.made === undefined) script.made = null;
       });
-      if (!ctx.mediaTold) tellNoMedia();
       objects.slice().forEach(function (object) {
         if (object.step && passed > 0 && standing(object).visible) object.step(passed);
       });

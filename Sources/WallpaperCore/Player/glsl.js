@@ -251,7 +251,7 @@
           out += 'in';
         } else if (name === 'varying') {
           out += stage === 'vertex' ? 'out' : 'in';
-        } else if (name === 'main' && stage === 'vertex') {
+        } else if (name === 'main' && (stage === 'vertex' || stage === 'coverage')) {
           out += 'wallaero_main';
         } else if (NAMES.hasOwnProperty(name)) {
           out += NAMES[name];
@@ -742,6 +742,23 @@
     return null;
   }
 
+  // Approximate WE's two covered samples on a single-sample target. An 8x8
+  // Bayer pattern spreads each transition across neighboring pixels. The
+  // middle range covers one sample, including at a constant alpha of 0.5.
+  var modelCoverage = [
+    'float wallaero_coverage(float alpha) {',
+    '  ivec2 p = ivec2(gl_FragCoord.xy);',
+    '  int rank = 0;',
+    '  for (int i = 0; i < 3; i++) {',
+    '    int x = (p.x >> i) & 1, y = (p.y >> i) & 1;',
+    '    rank = rank * 4 + 2 * (x ^ y) + y;',
+    '  }',
+    '  float threshold = 0.0625 + (float(rank) + 0.5) * (0.375 / 64.0);',
+    '  if (alpha < threshold) discard;',
+    '  return alpha < threshold + 0.5 ? 0.5 : 1.0;',
+    '}'
+  ].join('\n');
+
   // The whole of a shader, ready to compile. `defines` are the switches of the effect.
   function translate(source, stage, defines, files) {
     // A value declared with parts named after it ("varying vec4 v_Size.xy;") is that value
@@ -800,6 +817,10 @@
       tail.push('void main() {', '  wallaero_main();', '  gl_Position.y *= wallaero_Flip;', '}');
     } else {
       head.push('out vec4 wallaero_FragColor;');
+      if (stage === 'coverage') {
+        tail.push(modelCoverage, 'void main() {', '  wallaero_main();',
+                  '  wallaero_FragColor.a = wallaero_coverage(wallaero_FragColor.a);', '}');
+      }
     }
     // A shader that writes one of those functions itself keeps its own: `float log10(float x)`.
     var written = pieces.join('\n');

@@ -37,9 +37,15 @@ final class MetalGL {
     }
     /// What a program's pipeline is made for: the target, the blending and the vertex layout.
     struct PipelineKey: Hashable {
-        var format: UInt, depth: Bool, blendOn: Bool, blend: [Int], inputs: [Int]
+        var format: UInt, samples: Int, coverage: Bool, depth: Bool, blendOn: Bool, blend: [Int], inputs: [Int]
     }
-    final class Framebuffer { var color: (renderbuffer: Bool, id: Int)?; var depth: Int? }
+    final class Framebuffer {
+        var color: (renderbuffer: Bool, id: Int)?
+        var depth: Int?
+        // The color attachment stays readable as a regular texture. Only the
+        // scene retains separate samples across render passes.
+        var multisampleColor: MTLTexture?
+    }
     final class Program {
         let translated: TranslatedProgram
         /// Attribute name → the index WebGL bound it to.
@@ -66,6 +72,7 @@ final class MetalGL {
     private var program = 0, vertexArray = 0, arrayBuffer = 0, renderbuffer = 0
     private var drawFB = 0, readFB = 0
     private var viewport = (0, 0, 1, 1)
+    private var alphaToCoverage = false
     private var blendOn = false, blendFunc = (1, 0, 1, 0), blendEquation = GLConstant.funcAdd
     private var depthOn = false, depthMask = true, depthFunc = 0x201, cullOn = false, frontCCW = true, cullMode = 0x0405
     private var clearColor: [Double] = [0, 0, 0, 0]
@@ -82,7 +89,8 @@ final class MetalGL {
     private var samplerStates: [SamplerParameters: MTLSamplerState] = [:]
     private var depthStates: [Int: MTLDepthStencilState] = [:]
     private let white: MTLTexture
-    private var blitPipelines: [MTLPixelFormat: MTLRenderPipelineState] = [:]
+    private struct BlitKey: Hashable { let format: MTLPixelFormat, samples: Int }
+    private var blitPipelines: [BlitKey: MTLRenderPipelineState] = [:]
     private let blitVertex: MTLFunction, blitFragment: MTLFunction
     /// Pictures and frames of videos to upload, by the handle the page knows them by.
     var sources: (Int) -> GLSource? = { _ in nil }
@@ -165,7 +173,13 @@ final class MetalGL {
             case GLOp.viewport: viewport = (int(), int(), int(), int())
             case GLOp.enable, GLOp.disable:
                 let on = op == GLOp.enable, cap = int()
-                switch cap { case GLConstant.blend: blendOn = on; case GLConstant.depthTest: depthOn = on; case GLConstant.cullFace: cullOn = on; default: break }
+                switch cap {
+                case GLConstant.blend: blendOn = on
+                case GLConstant.sampleAlphaToCoverage: alphaToCoverage = on
+                case GLConstant.depthTest: depthOn = on
+                case GLConstant.cullFace: cullOn = on
+                default: break
+                }
             case GLOp.bindBuffer:
                 let target = int(), id = int()
                 if target == GLConstant.arrayBuffer { arrayBuffer = id } else if target == GLConstant.elementArrayBuffer { array.elements = id }
@@ -283,6 +297,7 @@ final class MetalGL {
                 let made = renderbuffers[renderbuffer] ?? Texture()
                 renderbuffers[renderbuffer] = made
                 allocate(made, width: width, height: height, format: pixelFormat(internalFormat: internalFormat, type: 0))
+            case GLOp.multisampleScene: multisampleScene(drawFB)
             case GLOp.generateMipmap: _ = int(); generateMipmap()
             case GLOp.delete:
                 let kind = int(), id = int()
@@ -342,13 +357,51 @@ final class MetalGL {
         return renderbuffers[id]?.metal
     }
 
+    /// Called once when the scene first contains a model, after clearing depth.
+    /// Keep the ordinary attachments if the device cannot allocate both textures.
+    private func multisampleScene(_ fb: Int) {
+        guard let scene = framebuffers[fb], scene.multisampleColor == nil,
+              let color = colorTexture(of: fb), let id = scene.depth, let depth = renderbuffers[id],
+              pendingClear[fb]?.depth == true, device.supportsTextureSampleCount(2),
+              color.pixelFormat == .rgba8Unorm || color.pixelFormat == .rgba16Float,
+              color.width == depth.width, color.height == depth.height else { return }
+        let descriptor = MTLTextureDescriptor()
+        descriptor.textureType = .type2DMultisample
+        descriptor.sampleCount = 2
+        descriptor.storageMode = .private
+        descriptor.usage = .renderTarget
+        descriptor.width = color.width
+        descriptor.height = color.height
+        descriptor.pixelFormat = color.pixelFormat
+        guard let samples = device.makeTexture(descriptor: descriptor) else { return }
+        descriptor.pixelFormat = .depth32Float
+        guard let z = device.makeTexture(descriptor: descriptor) else { return }
+        // A model created by script can first appear in a later frame of a
+        // scene that keeps its previous colors. Seed both samples in that case.
+        if pendingClear[fb]?.color == nil {
+            let rect = (0, 0, color.width, color.height)
+            drawQuad(source: color, into: samples, sourceRect: rect, targetRect: rect, smooth: false)
+        }
+        scene.multisampleColor = samples
+        depth.metal = z
+    }
+
     private func beginPass(_ fb: Int) -> MTLRenderCommandEncoder? {
         if let encoder, encoderFB == fb { return encoder }
         endEncoder()
         guard let color = colorTexture(of: fb) else { return nil }
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = color
-        pass.colorAttachments[0].storeAction = .store
+        let attachment = pass.colorAttachments[0]!
+        if let samples = framebuffers[fb]?.multisampleColor {
+            // Effects can read the resolved scene and then resume drawing on
+            // the original color and depth samples, even after an encoder split.
+            attachment.texture = samples
+            attachment.resolveTexture = color
+            attachment.storeAction = .storeAndMultisampleResolve
+        } else {
+            attachment.texture = color
+            attachment.storeAction = .store
+        }
         if let clear = pendingClear[fb], let c = clear.color {
             pass.colorAttachments[0].loadAction = .clear
             pass.colorAttachments[0].clearColor = MTLClearColor(red: c[0], green: c[1], blue: c[2], alpha: c[3])
@@ -628,17 +681,25 @@ final class MetalGL {
         guard let encoder = beginPass(drawFB), let color = colorTexture(of: drawFB) else { return }
         let depth = depthTexture(of: drawFB)
         // The vertex layout: a buffer binding of its own for each attribute.
-        var key = PipelineKey(format: color.pixelFormat.rawValue, depth: depth != nil, blendOn: blendOn,
+        let samples = framebuffers[drawFB]?.multisampleColor?.sampleCount ?? 1
+        let coverage = alphaToCoverage && samples > 1
+        var key = PipelineKey(format: color.pixelFormat.rawValue, samples: samples, coverage: coverage,
+                              depth: depth != nil, blendOn: blendOn && !coverage,
                               blend: [blendFunc.0, blendFunc.1, blendFunc.2, blendFunc.3, blendEquation], inputs: [])
         var bindings: [(index: Int, buffer: MTLBuffer, offset: Int)] = []
-        var inputs: [(location: Int, format: MTLVertexFormat, stride: Int, divisor: Int)] = []
+        var inputs: [(location: Int, format: MTLVertexFormat, stride: Int, offset: Int, divisor: Int)] = []
         for (name, glIndex) in p.attributes {
             guard let location = t.inputs[name], let a = va.attributes[glIndex], a.enabled, let buffer = buffers[a.buffer]?.metal else { continue }
             let format = vertexFormat(a)
             let stride = a.stride > 0 ? a.stride : a.size * typeSize(a.type)
-            bindings.append((16 + location, buffer, a.offset))
-            inputs.append((location, format, stride, a.divisor))
-            key.inputs += [location, Int(format.rawValue), stride, a.divisor]
+            guard stride > 0, a.offset >= 0, a.offset < buffer.length else { return }
+            // Metal validates a complete stride at the buffer binding. Keep
+            // the offset within an interleaved vertex in the layout so the
+            // final instance still has all its bytes, even for one particle.
+            let offset = a.offset % stride
+            bindings.append((16 + location, buffer, a.offset - offset))
+            inputs.append((location, format, stride, offset, a.divisor))
+            key.inputs += [location, Int(format.rawValue), stride, offset, a.divisor]
         }
         let pipeline: MTLRenderPipelineState
         if let made = p.pipelines[key] {
@@ -648,7 +709,7 @@ final class MetalGL {
             for input in inputs {
                 let slot = 16 + input.location
                 vd.attributes[input.location].format = input.format
-                vd.attributes[input.location].offset = 0
+                vd.attributes[input.location].offset = input.offset
                 vd.attributes[input.location].bufferIndex = slot
                 vd.layouts[slot].stride = input.stride
                 vd.layouts[slot].stepFunction = input.divisor > 0 ? .perInstance : .perVertex
@@ -659,7 +720,9 @@ final class MetalGL {
             d.fragmentFunction = t.fragment
             d.vertexDescriptor = vd
             d.colorAttachments[0].pixelFormat = color.pixelFormat
-            if blendOn {
+            d.rasterSampleCount = samples
+            d.isAlphaToCoverageEnabled = coverage
+            if key.blendOn {
                 d.colorAttachments[0].isBlendingEnabled = true
                 d.colorAttachments[0].sourceRGBBlendFactor = blendFactor(blendFunc.0)
                 d.colorAttachments[0].destinationRGBBlendFactor = blendFactor(blendFunc.1)
@@ -777,6 +840,13 @@ final class MetalGL {
                                       targetSize: (target.width, target.height)) else { return }
         (s, d) = clipped
         let sameSize = (s.2 - s.0) == (d.2 - d.0) && (s.3 - s.1) == (d.3 - d.1) && s.2 > s.0 && s.3 > s.1
+        if let samples = framebuffers[drawFB]?.multisampleColor {
+            // A copy into the scene must update the samples as well as its
+            // readable texture. A direct blit would leave stale colors on load.
+            drawQuad(source: source, into: samples, sourceRect: s, targetRect: d,
+                     smooth: filter != GLConstant.nearest, resolve: target)
+            return
+        }
         if sameSize && drawFB != 0 && source.pixelFormat == target.pixelFormat && source !== target {
             endEncoder()
             let w = min(s.2 - s.0, source.width - s.0, target.width - d.0), h = min(s.3 - s.1, source.height - s.1, target.height - d.1)
@@ -815,8 +885,7 @@ final class MetalGL {
     /// A rectangle of `source` drawn into one of `target`, rows as WebGL counts them; the
     /// screen's rows run the other way.
     private func drawQuad(source: MTLTexture, into target: MTLTexture, sourceRect s: (Int, Int, Int, Int), targetRect d: (Int, Int, Int, Int),
-                          smooth: Bool, toScreen: Bool = false) {
-        let fb = toScreen ? 0 : -2
+                          smooth: Bool, toScreen: Bool = false, resolve: MTLTexture? = nil) {
         let encoder: MTLRenderCommandEncoder
         if toScreen, let made = beginPass(0) {
             encoder = made
@@ -824,21 +893,24 @@ final class MetalGL {
             endEncoder()
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = target
-            pass.colorAttachments[0].loadAction = .load
-            pass.colorAttachments[0].storeAction = .store
+            pass.colorAttachments[0].loadAction = target.sampleCount > 1 && resolve == nil ? .dontCare : .load
+            pass.colorAttachments[0].resolveTexture = resolve
+            pass.colorAttachments[0].storeAction = resolve == nil ? .store : .storeAndMultisampleResolve
             guard let made = ensureCommandBuffer().makeRenderCommandEncoder(descriptor: pass) else { return }
             encoder = made
         }
         let pipeline: MTLRenderPipelineState
-        if let made = blitPipelines[target.pixelFormat] {
+        let key = BlitKey(format: target.pixelFormat, samples: target.sampleCount)
+        if let made = blitPipelines[key] {
             pipeline = made
         } else {
             let p = MTLRenderPipelineDescriptor()
+            p.rasterSampleCount = target.sampleCount
             p.vertexFunction = blitVertex
             p.fragmentFunction = blitFragment
             p.colorAttachments[0].pixelFormat = target.pixelFormat
             guard let made = try? device.makeRenderPipelineState(descriptor: p) else { return }
-            blitPipelines[target.pixelFormat] = made
+            blitPipelines[key] = made
             pipeline = made
         }
         encoder.setRenderPipelineState(pipeline)
@@ -858,7 +930,6 @@ final class MetalGL {
         encoder.setFragmentSamplerState(samplerState(SamplerParameters(wrapS: GLConstant.clampToEdge, wrapT: GLConstant.clampToEdge, mag: filter, min: filter)), index: 0)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         if !toScreen { encoder.endEncoding() }
-        _ = fb
     }
 
     // MARK: Frames
@@ -940,6 +1011,7 @@ enum GLConstant {
     static let texture2D = 0x0DE1, texture0 = 0x84C0
     static let framebuffer = 0x8D40, readFramebuffer = 0x8CA8, drawFramebuffer = 0x8CA9
     static let arrayBuffer = 0x8892, elementArrayBuffer = 0x8893
+    static let sampleAlphaToCoverage = 0x809E
     static let blend = 0x0BE2, depthTest = 0x0B71, cullFace = 0x0B44
     static let colorBufferBit = 0x4000, depthBufferBit = 0x100
     static let float = 0x1406, unsignedByte = 0x1401, unsignedShort = 0x1403, halfFloat = 0x140B
@@ -959,7 +1031,7 @@ enum GLOp {
     static let drawArrays = 22, drawElements = 23, drawArraysInstanced = 24, texParameteri = 25, samplerParameteri = 26
     static let bindSampler = 27, texImage2D = 28, texImageSource = 29, pixelStorei = 30, blitFramebuffer = 31, clear = 32
     static let clearColor = 33, depthMask = 34, depthFunc = 35, frontFace = 36, cullFace = 37, framebufferTexture2D = 38
-    static let framebufferRenderbuffer = 39, bindRenderbuffer = 40, renderbufferStorage = 41, generateMipmap = 42, delete = 43
+    static let framebufferRenderbuffer = 39, bindRenderbuffer = 40, renderbufferStorage = 41, generateMipmap = 42, delete = 43, multisampleScene = 44
 }
 
 private extension MTLPixelFormat {

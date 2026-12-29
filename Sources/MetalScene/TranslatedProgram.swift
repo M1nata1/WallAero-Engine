@@ -57,6 +57,7 @@ final class TranslatedProgram {
 
     /// WebGL's number for the kind of a uniform.
     private static func glType(_ m: Member) -> Int {
+        if m.columns == 4 && m.vecsize == 3 { return 0x8B6A }
         if m.columns > 1 { return [2: 0x8B5A, 3: 0x8B5B, 4: 0x8B5C][m.columns] ?? 0x8B5C }
         if m.basetype == 13 { return [1: 0x1406, 2: 0x8B50, 3: 0x8B51, 4: 0x8B52][m.vecsize] ?? 0x1406 }
         if m.basetype == 2 { return [1: 0x8B56, 2: 0x8B57, 3: 0x8B58, 4: 0x8B59][m.vecsize] ?? 0x8B56 }

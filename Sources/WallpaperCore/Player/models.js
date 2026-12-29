@@ -1,3 +1,178 @@
+  // Resolve the same switches when checking a script's vertex format and
+  // when compiling the material. They depend on the mesh and render state.
+  function modelCombos(pass, bones) {
+    return Object.assign({}, pass.combos, {
+      SKINNING: bones ? 1 : 0, BONECOUNT: bones || 1,
+      ALPHATOCOVERAGE: key(pass.blending) === 'alphatocoverage' ? 1 : 0
+    });
+  }
+
+  // A model layer plays a skeletal clip. Its rate, blend and visibility can
+  // themselves have named timeline animations with independent clocks.
+  function makeModelLayers(ctx, thing, animations, configs, invalidate) {
+    var layers = [], serial = 0, decoded = new Map();
+    function changed() {
+      invalidate();
+      ctx.changed();
+    }
+    function find(wanted) {
+      if (typeof wanted === 'number') return layers[wanted] || null;
+      return layers.find(function (layer) {
+        return typeof wanted === 'string' ? layer.name === wanted : layer.handle === wanted;
+      }) || null;
+    }
+    function bind(animation, config, once, dynamic) {
+      var prefix = 'layer' + serial++ + ':';
+      if (!decoded.has(animation)) decoded.set(animation, ctx.numbersOf(animation.frames, Float32Array));
+      var layer = {
+        name: typeof config.name === 'string' ? config.name : '',
+        frames: decoded.get(animation), frameCount: animation.frameCount, length: animation.length,
+        fps: animation.fps || 30, mode: once ? 'single' : animation.mode,
+        adds: flag(config.additive, false), once: once, frame: 0, playing: true, done: false,
+        blendIn: flag(config.blendin, dynamic), blendOut: flag(config.blendout, dynamic),
+        blendTime: Math.max(0, number(config.blendtime, 0.5)), elapsed: 0,
+        prefix: prefix, values: {}, ended: []
+      };
+      function keep(name, fallback) {
+        var raw = config[name] === undefined ? fallback : config[name];
+        var visible = name === 'visible';
+        var value = ctx.live(raw, visible ? 0 : 1, fallback, thing, visible ? 'flag' : undefined);
+        ctx.also(thing, prefix + name, value);
+        layer.values[name] = value;
+        if (value.motion) value.motion.modelLayer = true;
+        if (value.script) value.script.animationLayer = function () { return scriptLayer(layer); };
+      }
+      keep('rate', 1);
+      keep('blend', 1);
+      keep('visible', true);
+      Object.keys(layer.values).forEach(function (name) {
+        var motion = layer.values[name].motion;
+        var leader = motion && layer.values[motion.curve.follows];
+        if (leader && leader.motion && leader.motion !== motion) motion.leader = leader.motion;
+      });
+      var at = config.autosort && !layer.adds ? layers.findIndex(function (l) { return l.adds; }) : -1;
+      layers.splice(at < 0 ? layers.length : at, 0, layer);
+      return layer;
+    }
+    (configs || []).forEach(function (config) {
+      var wanted = number(plain(config.animation), -1);
+      var animation = animations.find(function (clip) { return clip.id === wanted; });
+      if (animation) bind(animation, config, false, false);
+    });
+    function addLayer(name, config, once) {
+      var animation = animations.find(function (clip) { return clip.name === name; });
+      if (!animation) return null;
+      var layer = bind(animation, config || {}, once, true);
+      thing.moving = true;
+      changed();
+      return layer;
+    }
+    function removeLayer(layer) {
+      var at = layers.indexOf(layer);
+      if (at < 0) return false;
+      layers.splice(at, 1);
+      function forget(list, value) {
+        var i = list.indexOf(value);
+        if (i >= 0) list.splice(i, 1);
+      }
+      Object.keys(layer.values).forEach(function (name) {
+        var value = layer.values[name];
+        if (value.motion) forget(ctx.motions, value.motion);
+        if (value.script) forget(ctx.scripts, value.script);
+        delete thing.lives[layer.prefix + name];
+        delete thing.state[layer.prefix + name];
+      });
+      layer.removed = true;
+      layer.playing = false;
+      changed();
+      return true;
+    }
+    function rate(layer) { return number(layer.values.rate.now[0], 1); }
+    function weight(layer) {
+      var blend = Math.max(0, Math.min(1, number(layer.values.blend.now[0], 1)));
+      if (layer.blendTime > 0) {
+        if (layer.blendIn) blend *= Math.min(1, layer.elapsed / layer.blendTime);
+        if (layer.blendOut && layer.mode === 'single' && rate(layer) > 0) {
+          var remaining = (layer.length - layer.frame) / (layer.fps * rate(layer));
+          blend *= Math.max(0, Math.min(1, remaining / layer.blendTime));
+        }
+      }
+      return blend;
+    }
+    function scriptLayer(layer) {
+      if (layer.handle) return layer.handle;
+      function write(name, next) {
+        if (layer.removed) return;
+        layer.values[name].now = thing.state[layer.prefix + name] = next;
+        changed();
+      }
+      function rewind() {
+        layer.frame = layer.elapsed = 0;
+        layer.done = false;
+      }
+      layer.handle = lenient({
+        get name() { return layer.name; },
+        set name(value) { layer.name = String(value); },
+        get fps() { return layer.fps; },
+        get frameCount() { return layer.length; },
+        get duration() { return layer.length / layer.fps; },
+        get rate() { return rate(layer); },
+        set rate(v) { write('rate', [number(v, 0)]); },
+        get visible() { return layer.values.visible.now; },
+        set visible(v) { write('visible', !!v); },
+        get blend() { return layer.values.blend.now[0]; },
+        set blend(v) { write('blend', [Math.max(0, Math.min(1, number(v, 0)))]); },
+        getAnimation: function (wanted) {
+          var fields = Object.keys(layer.values);
+          for (var i = 0; i < fields.length; i++) {
+            var motion = layer.values[fields[i]].motion;
+            if (motion && (fields[i] === wanted || motion.called === wanted)) return ctx.steerMotion(motion.leader || motion);
+          }
+        },
+        getFrame: function () { return layer.frame; },
+        setFrame: function (v) { layer.frame = number(v, 0); layer.done = false; changed(); },
+        isPlaying: function () { return layer.playing; },
+        play: function () {
+          if (layer.done) rewind();
+          layer.playing = true;
+          changed();
+        },
+        stop: function () { layer.playing = false; rewind(); changed(); },
+        pause: function () { layer.playing = false; },
+        addEndedCallback: function (callback) { if (typeof callback === 'function') layer.ended.push(callback); }
+      });
+      return layer.handle;
+    }
+    function step(seconds) {
+      // Callbacks may remove themselves or start another clip.
+      layers.slice().forEach(function (layer) {
+        if (layer.removed || !layer.values.visible.now) return;
+        layer.elapsed += seconds;
+        if (!layer.playing) return;
+        var previous = layer.frame;
+        layer.frame += seconds * layer.fps * rate(layer);
+        if (!(layer.length > 0)) return;
+        if (layer.mode === 'single') {
+          if (layer.frame < layer.length) return;
+          layer.frame = layer.length;
+          layer.done = true;
+          layer.playing = false;
+        } else {
+          var cycle = layer.length * (layer.mode === 'mirror' ? 2 : 1);
+          if (Math.floor(previous / cycle) === Math.floor(layer.frame / cycle)) return;
+          layer.frame = ((layer.frame % cycle) + cycle) % cycle;
+        }
+        layer.ended.slice().forEach(function (callback) {
+          try { callback(); } catch (error) { note('animation callback failed: ' + error.message); }
+        });
+        if (layer.once && layer.done) removeLayer(layer);
+      });
+      invalidate();
+    }
+    return { layers: layers, findLayer: find, addLayer: addLayer, removeLayer: removeLayer,
+             scriptLayer: scriptLayer, weight: weight, step: step };
+  }
+
   // Models in three dimensions: made by play() with what it shares (`ctx`), handing back what the rest of it uses.
   function makeModels(ctx) {
     var puppets = ctx.puppets, gl = ctx.gl, json = ctx.json, materialPass = ctx.materialPass, link = ctx.link, newTexture = ctx.newTexture, flat = ctx.flat, texture = ctx.texture, depthOf = ctx.depthOf, description = ctx.description, general = ctx.general, inDepth = ctx.inDepth, unplaced = ctx.unplaced, objects = ctx.objects, live = ctx.live, CHANNELS = ctx.CHANNELS, numbersOf = ctx.numbersOf, freeLook = ctx.freeLook, eyePlace = ctx.eyePlace, activeCamera = ctx.activeCamera, scenePathLook = ctx.scenePathLook, pathLook = ctx.pathLook, cameraMatrix = ctx.cameraMatrix, also = ctx.also, standing = ctx.standing, isSet = ctx.isSet;
@@ -8,12 +183,8 @@
       var pass = materialPass(materialName) || {};
       var constants = {};
       Object.keys(pass.constantshadervalues || {}).forEach(function (each) { constants[key(each)] = pass.constantshadervalues[each]; });
-      return {
+      return Object.assign(partState(pass), {
         picture: (pass.textures || [])[0] ? texture('materials/' + pass.textures[0]) : null,
-        culls: key(String(pass.cullmode || 'normal')) !== 'nocull',
-        tests: key(String(pass.depthtest || 'enabled')) !== 'disabled',
-        writes: key(String(pass.depthwrite || 'enabled')) !== 'disabled',
-        blending: key(String(pass.blending || 'normal')),
         metallic: number(plain(constants.metallic !== undefined ? constants.metallic : constants.metal), defaults.material.metallic),
         roughness: number(plain(constants.roughness !== undefined ? constants.roughness : constants.rough), defaults.material.roughness),
         // Lit unless the material says not: a model's material is, in Wallpaper Engine.
@@ -26,7 +197,67 @@
         // held, a sky that darkens at night.
         alpha: constants.alpha === undefined ? null : materialLive(thing, number_, 'alpha', constants.alpha, 1),
         color: constants.color === undefined ? null : materialLive(thing, number_, 'color', constants.color, 3)
+      });
+    }
+
+    function partState(pass) {
+      return {
+        culls: key(String(pass.cullmode || 'normal')) !== 'nocull',
+        tests: key(String(pass.depthtest || 'enabled')) !== 'disabled',
+        writes: key(String(pass.depthwrite || 'enabled')) !== 'disabled',
+        blending: key(String(pass.blending || 'normal'))
       };
+    }
+
+    // Imported and script meshes can both name a project shader. Keep built-in
+    // materials on the standard lighting path when the project has no shader pair.
+    var meshPrograms = new Map();
+    function meshLook(material, thing, index, piece, count, bones) {
+      var pass = materialPass(material) || {};
+      var path = 'shaders/' + key(pass.shader);
+      if (pass.shader && ctx.files && ctx.files[path + '.vert'] && ctx.files[path + '.frag']) {
+        var names = pass.textures || [];
+        var combos = modelCombos(pass, bones);
+        var tangents;
+        if (piece) {
+          // Older caches and 32-byte vertices have no tangent stream.
+          if (piece.tangents) tangents = numbersOf(piece.tangents, Float32Array);
+          var attributes = { normal: 12, uv: 24 };
+          if (tangents && tangents.length === count * 4) attributes.tangentSigned = 0;
+          if (bones) { attributes.indices = 32; attributes.weights = 48; }
+          try {
+            ctx.checkModelInputs(pass, attributes, bones);
+          } catch (error) {
+            note(thing.name + ' (' + pass.shader + '): ' + error.message);
+            return partLook(material, thing, index);
+          }
+        }
+        var shader = ctx.buildPass(pass.shader, combos, pass.constantshadervalues, names,
+                                   thing.name + ' (' + pass.shader + ')', thing, meshPrograms, !!combos.ALPHATOCOVERAGE);
+        if (shader) {
+          var look = partState(pass);
+          look.shader = shader;
+          if (tangents && tangents.length === count * 4) look.tangents = tangents;
+          look.pictures = [];
+          shader.slots.forEach(function (slot) {
+            var name = names[slot] || shader.defaults[slot];
+            if (name) look.pictures[slot] = texture(name);
+          });
+          shader.lives.forEach(function (value, i) { also(thing, 'mesh' + index + ':' + i, value); });
+          if (shader.moving) thing.moving = true;
+          return look;
+        }
+      }
+      return partLook(material, thing, index);
+    }
+
+    function bindTangents(look) {
+      if (!look.tangents) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, look.tangents, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(11);
+      gl.vertexAttribPointer(11, 4, gl.FLOAT, false, 16, 0);
+      delete look.tangents;
     }
 
     //
@@ -65,28 +296,9 @@
       gl.uniform1i(at('u_Masks'), 2);
       gl.activeTexture(gl.TEXTURE0);
     }
-    // How a model in three dimensions is shaded, whether its corners stand still or hang on bones.
-    var modelFragment = [
-      '#version 300 es',
-      'precision highp float;',
-      'in vec3 v_World;',
-      'in vec3 v_Normal;',
-      'in vec2 v_Uv;',
-      'uniform sampler2D u_Texture;',
-      'uniform int u_Channels;',
-      'uniform vec4 u_Tint;',
-      'uniform vec3 u_Ambient;',
-      'uniform vec3 u_Sky;',
-      'uniform vec3 u_Eye;',
-      'uniform float u_Metallic;',
-      'uniform float u_Roughness;',
-      'uniform int u_Lit;',             // 0: the material takes no light, and shows its own colors
-      'uniform int u_Classic;',         // 1: lit as Wallpaper Engine's generic2 lights, not by GGX
-      'uniform float u_HalfLambert;',   // generic2's Light: how far its light wraps round, 0 to 1
-      'uniform sampler2D u_Masks;',     // metal, roughness, -, glow; each read where u_Maps says
-      'uniform vec4 u_Maps;',
-      'uniform vec3 u_Emissive;',       // the color it glows in, times how bright
-      'uniform float u_Cutoff;',        // over 0: what is clearer than this is not drawn, the rest is whole
+    // Models and lit particles sample the same fog, shadows and light volumes.
+    // Each material supplies its own response to the incoming light.
+    ctx.sceneLightShader = [
       // Fog, as Wallpaper Engine's common_fog.h has it: by how far from the eye and by how
       // high, each from where it starts over how far it grows, at a base density plus a
       // share that grows as the square of the way in. `u_Fogged`: the material takes fog.
@@ -95,14 +307,20 @@
       'uniform vec3 u_FogDistColor;',
       'uniform vec4 u_FogHeight;',
       'uniform vec3 u_FogHeightColor;',
-      'vec3 fogged(vec3 c) {',
+      'float fogDensity(vec4 params, float coord) {',
+      '  if (params.y == 0.0) return 0.0;',
+      '  float t = clamp((coord - params.x) / params.y, 0.0, 1.0);',
+      '  return clamp(params.z + params.w * t * t, 0.0, 1.0);',
+      '}',
+      'vec4 fogged(vec4 c) {',
       '  if (u_Fogged == 0) return c;',
-      '  if (u_FogHeight.y != 0.0) { float h = clamp((v_World.y - u_FogHeight.x) / u_FogHeight.y, 0.0, 1.0);',
-      '    c = mix(c, u_FogHeightColor, clamp(u_FogHeight.z + u_FogHeight.w * h * h, 0.0, 1.0)); }',
-      '  if (u_FogDist.y != 0.0) { float d = clamp((length(u_Eye - v_World) - u_FogDist.x) / u_FogDist.y, 0.0, 1.0);',
-      '    c = mix(c, u_FogDistColor, clamp(u_FogDist.z + u_FogDist.w * d * d, 0.0, 1.0)); }',
+      '  float h = fogDensity(u_FogHeight, v_World.y);',
+      '  float d = fogDensity(u_FogDist, length(u_Eye - v_World));',
+      '  c.rgb = mix(mix(c.rgb, u_FogHeightColor, h), u_FogDistColor, d);',
+      '  c.a *= 1.0 - max(h, d) * max(h, d);',
       '  return c;',
       '}',
+      'vec3 fogged(vec3 c) { return fogged(vec4(c, 1.0)).rgb; }',
       'uniform int u_LightCount;',
       'uniform vec4 u_LightPlace[' + ctx.MAX_LIGHTS + '];', // where (w 1), or which way it shines (w 0)
       'uniform vec4 u_LightColor[' + ctx.MAX_LIGHTS + '];', // color times strength, and how far it reaches
@@ -156,6 +374,52 @@
       '  }',
       '  return 1.0;',
       '}',
+      'float incidentLight(int i, out vec3 toLight) {',
+      '  float left = 1.0;',
+      '  if (u_LightPlace[i].w > 0.5) {',
+      '    vec3 from = u_LightPlace[i].xyz;',
+      '    if (u_LightEnd[i].w > 0.5) {',
+      '      vec3 along = u_LightEnd[i].xyz - from;',
+      '      from += along * clamp(dot(v_World - from, along) / max(dot(along, along), 0.000001), 0.0, 1.0);',
+      '    }',
+      '    vec3 way = from - v_World;',
+      '    float far = length(way);',
+      '    toLight = way / max(far, 0.0001);',
+      '    float reach = u_LightColor[i].w;',
+      '    if (reach > 0.0) left = pow(clamp(1.0 - far / reach, 0.0, 1.0), max(u_LightAim[i].w, 0.01));',
+      '    if (dot(u_LightAim[i].xyz, u_LightAim[i].xyz) > 0.0) left *= smoothstep(0.5, 0.9, dot(-toLight, normalize(u_LightAim[i].xyz)));',
+      '  } else {',
+      '    toLight = normalize(-u_LightPlace[i].xyz);',
+      '    if (i == 0 && u_Shadows == 1) left *= sunlit(v_World);',
+      '  }',
+      '  return left;',
+      '}'
+    ].join('\n');
+
+    // How a model in three dimensions is shaded, whether its corners stand still or hang on bones.
+    var modelFragment = [
+      '#version 300 es',
+      'precision highp float;',
+      'in vec3 v_World;',
+      'in vec3 v_Normal;',
+      'in vec2 v_Uv;',
+      'uniform sampler2D u_Texture;',
+      'uniform int u_Channels;',
+      'uniform vec4 u_Tint;',
+      'uniform vec3 u_Ambient;',
+      'uniform vec3 u_Sky;',
+      'uniform vec3 u_Eye;',
+      'uniform float u_Metallic;',
+      'uniform float u_Roughness;',
+      'uniform int u_Lit;',             // 0: the material takes no light, and shows its own colors
+      'uniform int u_Classic;',         // 1: lit as Wallpaper Engine's generic2 lights, not by GGX
+      'uniform float u_HalfLambert;',   // generic2's Light: how far its light wraps round, 0 to 1
+      'uniform sampler2D u_Masks;',     // metal, roughness, -, glow; each read where u_Maps says
+      'uniform vec4 u_Maps;',
+      'uniform vec3 u_Emissive;',       // the color it glows in, times how bright
+      'uniform int u_Coverage;',
+      modelCoverage,
+      ctx.sceneLightShader,
       'out vec4 color;',
       'const float PI = 3.14159265;',
       // Light from one direction, as Wallpaper Engine lights a model: a diffuse part and a
@@ -180,8 +444,11 @@
       '  if (u_Channels == 1) base = vec4(1.0, 1.0, 1.0, base.r);',
       '  if (u_Channels == 2) base = vec4(base.rrr, base.g);',
       '  base *= u_Tint;',
-      // Alpha to coverage, as Wallpaper Engine draws it with no samples to spare: a cut.
-      '  if (u_Cutoff > 0.0) { if (base.a < u_Cutoff) discard; base.a = 1.0; }',
+      // generic4 sharpens the texture's alpha around the cut before coverage.
+      '  if (u_Coverage != 0) {',
+      '    float width = max(fwidth(base.a), 0.0001);',
+      '    base.a = wallaero_coverage((base.a - 0.5) / width + 0.5);',
+      '  }',
       '  vec4 masks = u_Maps == vec4(0.0) ? vec4(0.0) : texture(u_Masks, v_Uv);',
       // What glows does so whatever light falls on it, at least as bright as its glow.
       '  vec3 glow = u_Emissive * base.rgb * masks.a * u_Maps.w;',
@@ -228,23 +495,7 @@
       '  for (int i = 0; i < ' + ctx.MAX_LIGHTS + '; i++) {',
       '    if (i >= u_LightCount) break;',
       '    vec3 toLight;',
-      '    float left = 1.0;',
-      '    if (u_LightPlace[i].w > 0.5) {',
-      '      vec3 from = u_LightPlace[i].xyz;',
-      '      if (u_LightEnd[i].w > 0.5) {',
-      '        vec3 along = u_LightEnd[i].xyz - from;',
-      '        from += along * clamp(dot(v_World - from, along) / max(dot(along, along), 0.000001), 0.0, 1.0);',
-      '      }',
-      '      vec3 way = from - v_World;',
-      '      float far = length(way);',
-      '      toLight = way / max(far, 0.0001);',
-      '      float reach = u_LightColor[i].w;',
-      '      if (reach > 0.0) left = pow(clamp(1.0 - far / reach, 0.0, 1.0), max(u_LightAim[i].w, 0.01));',
-      '      if (dot(u_LightAim[i].xyz, u_LightAim[i].xyz) > 0.0) left *= smoothstep(0.5, 0.9, dot(-toLight, normalize(u_LightAim[i].xyz)));',
-      '    } else {',
-      '      toLight = normalize(-u_LightPlace[i].xyz);',
-      '      if (i == 0 && u_Shadows == 1) left *= sunlit(v_World);',
-      '    }',
+      '    float left = incidentLight(i, toLight);',
       // A light's color times its strength is what reaches the surface, as in Wallpaper
       // Engine's lighting; the diffuse part is the albedo over pi of it.
       '    lit += shade(n, toEye, toLight, base.rgb, u_LightColor[i].rgb * left, f0, rough, metal);',
@@ -279,8 +530,8 @@
       'in vec3 a_Position;',
       'in vec3 a_Normal;',
       'in vec2 a_TexCoord;',
-      'in vec4 a_Bones;',
-      'in vec4 a_Weights;',
+      'in vec4 a_BlendIndices;',
+      'in vec4 a_BlendWeights;',
       'uniform mat4 u_Model;',
       'uniform mat4 u_ViewProjection;',
       'uniform mat3 u_NormalMatrix;',
@@ -289,9 +540,9 @@
       'out vec3 v_Normal;',
       'out vec2 v_Uv;',
       'void main() {',
-      '  float total = a_Weights.x + a_Weights.y + a_Weights.z + a_Weights.w;',
-      '  vec4 w = total > 0.0001 ? a_Weights / total : vec4(1.0, 0.0, 0.0, 0.0);',
-      '  mat4 skin = u_Skin[int(a_Bones.x)] * w.x + u_Skin[int(a_Bones.y)] * w.y + u_Skin[int(a_Bones.z)] * w.z + u_Skin[int(a_Bones.w)] * w.w;',
+      '  float total = a_BlendWeights.x + a_BlendWeights.y + a_BlendWeights.z + a_BlendWeights.w;',
+      '  vec4 w = total > 0.0001 ? a_BlendWeights / total : vec4(1.0, 0.0, 0.0, 0.0);',
+      '  mat4 skin = u_Skin[int(a_BlendIndices.x)] * w.x + u_Skin[int(a_BlendIndices.y)] * w.y + u_Skin[int(a_BlendIndices.z)] * w.z + u_Skin[int(a_BlendIndices.w)] * w.w;',
       '  vec4 world = u_Model * (skin * vec4(a_Position, 1.0));',
       '  v_World = world.xyz;',
       '  v_Normal = u_NormalMatrix * (mat3(skin) * a_Normal);',
@@ -309,8 +560,8 @@
     var shadowVertex = [
       '#version 300 es',
       'in vec3 a_Position;',
-      'in vec4 a_Bones;',
-      'in vec4 a_Weights;',
+      'in vec4 a_BlendIndices;',
+      'in vec4 a_BlendWeights;',
       'uniform mat4 u_Model;',
       'uniform mat4 u_LightViewProjection;',
       'uniform int u_Skinned;',
@@ -318,9 +569,9 @@
       'void main() {',
       '  vec4 place = vec4(a_Position, 1.0);',
       '  if (u_Skinned == 1) {',
-      '    float total = a_Weights.x + a_Weights.y + a_Weights.z + a_Weights.w;',
-      '    vec4 w = total > 0.0001 ? a_Weights / total : vec4(1.0, 0.0, 0.0, 0.0);',
-      '    place = (u_Skin[int(a_Bones.x)] * w.x + u_Skin[int(a_Bones.y)] * w.y + u_Skin[int(a_Bones.z)] * w.z + u_Skin[int(a_Bones.w)] * w.w) * place;',
+      '    float total = a_BlendWeights.x + a_BlendWeights.y + a_BlendWeights.z + a_BlendWeights.w;',
+      '    vec4 w = total > 0.0001 ? a_BlendWeights / total : vec4(1.0, 0.0, 0.0, 0.0);',
+      '    place = (u_Skin[int(a_BlendIndices.x)] * w.x + u_Skin[int(a_BlendIndices.y)] * w.y + u_Skin[int(a_BlendIndices.z)] * w.z + u_Skin[int(a_BlendIndices.w)] * w.w) * place;',
       '  }',
       '  gl_Position = u_LightViewProjection * (u_Model * place);',
       '}'
@@ -454,8 +705,30 @@
       gl.activeTexture(gl.TEXTURE0);
     }
 
+    ctx.bindSceneLights = function (at, eyeAt) {
+      useShadows(at, 3);
+      useFog(at);
+      var ambient = numbers(general.ambientcolor, 3, defaults.general.ambientcolor);
+      gl.uniform3f(at('u_Ambient'), ambient[0], ambient[1], ambient[2]);
+      var skySlot = at('u_Sky');
+      if (skySlot != null) {
+        var sky = numbers(general.skylightcolor, 3, defaults.general.skylightcolor);
+        gl.uniform3f(skySlot, sky[0], sky[1], sky[2]);
+      }
+      gl.uniform3f(at('u_Eye'), eyeAt[0], eyeAt[1], eyeAt[2]);
+      var lights = sceneLights();
+      gl.uniform1i(at('u_LightCount'), lights.length);
+      if (lights.length) {
+        var places = [], shades = [], aims = [], ends = [];
+        lights.forEach(function (light) { places.push.apply(places, light.place); shades.push.apply(shades, light.color); aims.push.apply(aims, light.aim); ends.push.apply(ends, light.end); });
+        gl.uniform4fv(at('u_LightEnd'), new Float32Array(ends));
+        gl.uniform4fv(at('u_LightPlace'), new Float32Array(places));
+        gl.uniform4fv(at('u_LightColor'), new Float32Array(shades));
+        gl.uniform4fv(at('u_LightAim'), new Float32Array(aims));
+      }
+    };
 
-    // The lights of the scene as they are now, for the models: at most so many, the strongest.
+    // Use the strongest visible lights up to the shader's limit.
     function sceneLights() {
       var list = [];
       objects.forEach(function (thing) {
@@ -472,12 +745,12 @@
         var length = Math.sqrt(aim[0] * aim[0] + aim[1] * aim[1] + aim[2] * aim[2]) || 1;
         aim = aim.map(function (part) { return part / length; });
         var reach = thing.lightKind === 'tube' ? thing.tubeReach : [0, 0, 0];
-        var half = [m[0] * reach[0] + m[4] * reach[1] + m[8] * reach[2], m[1] * reach[0] + m[5] * reach[1] + m[9] * reach[2],
+        var span = [m[0] * reach[0] + m[4] * reach[1] + m[8] * reach[2], m[1] * reach[0] + m[5] * reach[1] + m[9] * reach[2],
                     m[2] * reach[0] + m[6] * reach[1] + m[10] * reach[2]];
         list.push({
           place: thing.lightKind === 'directional' ? [aim[0], aim[1], aim[2], 0]
-               : [m[12] - half[0], m[13] - half[1], m[14] - half[2], 1],
-          end: thing.lightKind === 'tube' ? [m[12] + half[0], m[13] + half[1], m[14] + half[2], 1] : [0, 0, 0, 0],
+               : [m[12], m[13], m[14], 1],
+          end: thing.lightKind === 'tube' ? [m[12] + span[0], m[13] + span[1], m[14] + span[2], 1] : [0, 0, 0, 0],
           color: [shade[0] * strength, shade[1] * strength, shade[2] * strength, number((thing.state.radius || [])[0], defaults.light.radius)],
           aim: thing.lightKind === 'spot' ? [aim[0], aim[1], aim[2], number((thing.state.exponent || [])[0], defaults.light.exponent)] : [0, 0, 0, number((thing.state.exponent || [])[0], defaults.light.exponent)],
           strength: strength
@@ -617,46 +890,49 @@
       }
       var back = bones.map(function (bone, index) { return m4invert(worldAtRest(index, 0)); });
 
-      // The layers of animation, each with its clock.
-      var animations = mesh.animations || [];
-      // How fast it plays, how much of it shows and whether it plays at all may each be a
-      // script's — a run that gives way to a ball while the model is in the air — so they are
-      // kept with the model's own values and read every frame.
-      var layers = (object.animationlayers || []).map(function (config, number_) {
-        var wanted = number(plain(config.animation), -1);
-        var animation = animations.filter(function (each) { return each.id === wanted; })[0];
-        if (!animation) return null;
-        function kept(name, raw, fallback, kind) {
-          var value = live(raw === undefined ? fallback : raw, kind === 'flag' ? 0 : 1, fallback, thing, kind);
-          also(thing, 'layer' + number_ + ':' + name, value);
-          return value;
-        }
-        return { frames: numbersOf(animation.frames, Float32Array), frameCount: animation.frameCount, length: animation.length,
-                 fps: animation.fps || 30, mode: animation.mode, adds: flag(config.additive, false), frame: 0,
-                 rate: kept('rate', config.rate, 1), weight: kept('blend', config.blend, 1),
-                 shows: kept('visible', config.visible, true, 'flag') };
-      }).filter(Boolean);
-      function speedOf(layer) { return number((layer.rate.now || [1])[0], 1); }
-      function weightOf(layer) { return Math.max(0, Math.min(1, number((layer.weight.now || [1])[0], 1))); }
-      function showing(layer) { return layer.shows.now !== false; }
-      function sample(layer, index) {
+      var posed = -1;
+      var controls = makeModelLayers(ctx, thing, mesh.animations || [], object.animationlayers, function () { posed = -1; });
+      thing.modelAnimation = controls;
+      thing.step = controls.step;
+      thing.moving = controls.layers.length > 0;
+      function prepareSample(layer) {
+        if (!layer.values.visible.now || !(layer.frameCount > 0)) return false;
+        layer.share = controls.weight(layer);
+        if (!(layer.share > 0)) return false;
         var at = layer.frame, length = Math.max(1, layer.length);
-        if (layer.mode === 'mirror') { at = at % (length * 2); if (at > length) at = length * 2 - at; }
-        else if (layer.mode === 'single') at = Math.min(at, length);
-        else at = at % length;
-        var before = Math.min(Math.floor(at), layer.frameCount - 1), after = Math.min(before + 1, layer.frameCount - 1), share = at - before;
-        var one = (index * layer.frameCount + before) * 9, two = (index * layer.frameCount + after) * 9, out = [];
+        if (ctx.timelineAt != null) at = ctx.timelineAt * layer.fps * layer.values.rate.now[0];
+        if (layer.mode === 'mirror') {
+          at = Math.abs(at % (length * 2));
+          if (at > length) at = length * 2 - at;
+        } else if (!layer.playing) at = Math.max(0, at);
+        else if (layer.mode === 'single') at = Math.max(0, Math.min(at, length));
+        else at = ((at % length) + length) % length;
+        // WE computes the index by division and the interpolation fraction
+        // by remainder, separately in float32. At 30 fps, frame 10 divides
+        // exactly but has a remainder almost one whole frame long.
+        var interval = Math.fround(1 / layer.fps);
+        // For a paused seek past the clip, WE limits the key pair but
+        // retains the fractional time of the requested frame.
+        var seconds = Math.fround(at * interval);
+        var lastStart = at > length ? length - 1 : length;
+        layer.before = Math.min(Math.floor(Math.fround(seconds / interval)), lastStart, layer.frameCount - 1);
+        layer.after = Math.min(layer.before + 1, layer.frameCount - 1);
+        layer.fraction = Math.fround((seconds % interval) / interval);
+        return true;
+      }
+      function sample(layer, index) {
+        var one = (index * layer.frameCount + layer.before) * 9;
+        var two = (index * layer.frameCount + layer.after) * 9, out = [];
         for (var k = 0; k < 9; k++) {
           var a = layer.frames[one + k], b = layer.frames[two + k];
           // A turn takes the short way round.
           if (k >= 3 && k < 6) { while (b - a > Math.PI) b -= Math.PI * 2; while (a - b > Math.PI) b += Math.PI * 2; }
-          out.push(a + (b - a) * share);
+          out.push(a + (b - a) * layer.fraction);
         }
         return out;
       }
-      var skin = new Float32Array(MAX_SKIN_BONES * 16);
+      var skin = new Float32Array(MAX_SKIN_BONES * 16), packedSkin;
       for (var i = 0; i < MAX_SKIN_BONES; i++) skin[i * 16] = skin[i * 16 + 5] = skin[i * 16 + 10] = skin[i * 16 + 15] = 1;
-      var posed = -1;
       // Every bone where the layers have it now, and how far each corner on it moves.
       function pose() {
         if (posed === ctx.frames) return;
@@ -664,13 +940,13 @@
         // The layers in their order, each over what those before it made, as much as it
         // shows: one that shows whole takes the bone over; one that adds moves it on from
         // where it is by how far its animation is from the bone at rest.
-        var playing = layers.filter(function (layer) { return showing(layer) && layer.frameCount > 0 && weightOf(layer) > 0; });
+        var playing = controls.layers.filter(prepareSample);
         var world = [];
         for (var index = 0; index < count; index++) {
           var bone = bones[index];
           var p = bone.still.slice();
           playing.forEach(function (layer) {
-            var q = sample(layer, index), share = weightOf(layer);
+            var q = sample(layer, index), share = layer.share;
             if (layer.adds) {
               for (var k = 0; k < 6; k++) p[k] += (q[k] - bone.still[k]) * share;
               for (var s = 6; s < 9; s++) p[s] *= 1 + (q[s] / (bone.still[s] || 1) - 1) * share;
@@ -688,6 +964,12 @@
                        : (bone.parent >= 0 && world[bone.parent] ? m4mul(world[bone.parent], local) : local);
           var moved = m4mul(world[index], back[index]);
           for (var e = 0; e < 16; e++) skin[index * 16 + e] = moved[e];
+          // WE's mat4x3 is four columns of three floats, including the translation.
+          if (packedSkin) {
+            for (var col = 0; col < 4; col++) {
+              for (var row = 0; row < 3; row++) packedSkin[index * 12 + col * 3 + row] = moved[col * 4 + row];
+            }
+          }
         }
         thing.boneWorld = world;
       }
@@ -702,11 +984,6 @@
         if (!bone) return null;
         return (point.matrix || []).length >= 16 ? m4mul(bone, point.matrix) : bone;
       };
-      thing.step = function (passed) {
-        layers.forEach(function (layer) { if (showing(layer)) layer.frame += passed * layer.fps * speedOf(layer); });
-      };
-      thing.moving = layers.length > 0;
-
       var low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
       var parts = (mesh.skinned || []).map(function (piece, number_) {
         var corners = numbersOf(piece.corners, Float32Array);
@@ -719,7 +996,8 @@
             high[axis] = Math.max(high[axis], corners[corner * 16 + axis]);
           }
         }
-        var materialName = number_ === 0 && object.material ? object.material : piece.material;
+        var materialName = piece.material || (number_ === 0 && object.material);
+        var look = meshLook(materialName, thing, number_, piece, cornerCount, count);
         var shape = gl.createVertexArray();
         gl.bindVertexArray(shape);
         gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
@@ -728,10 +1006,11 @@
           gl.enableVertexAttribArray(a[0]);
           gl.vertexAttribPointer(a[0], a[1], gl.FLOAT, false, 64, a[2]);
         });
+        bindTangents(look);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.STATIC_DRAW);
         gl.bindVertexArray(null);
-        return Object.assign({ shape: shape, length: triangles.length }, partLook(materialName, thing, number_));
+        return Object.assign({ shape: shape, length: triangles.length, counted: gl.UNSIGNED_INT }, look);
       }).filter(Boolean);
       if (!parts.length) return null;
       var middle = [(low[0] + high[0]) / 2, (low[1] + high[1]) / 2, (low[2] + high[2]) / 2];
@@ -742,98 +1021,8 @@
         for (var b = 0; b < count; b++) if (bones[b].name === name) return m4mul(standing(thing).matrix, thing.boneWorld[b]);
         return null;
       };
-      thing.drawShadow = function (matrix, at) {
-        pose();
-        gl.uniformMatrix4fv(at('u_Model'), false, new Float32Array(matrix));
-        gl.uniform1i(at('u_Skinned'), 1);
-        gl.uniformMatrix4fv(at('u_Skin[0]') || at('u_Skin'), false, skin);
-        gl.disable(gl.CULL_FACE);
-        parts.forEach(function (part) {
-          if (part.blending === 'additive' || !part.writes) return;
-          gl.bindVertexArray(part.shape);
-          gl.drawElements(gl.TRIANGLES, part.length, gl.UNSIGNED_INT, 0);
-        });
-      };
-      var white = null;
-      thing.isModel = true;
-      // Which of the two passes of a scene in three dimensions it has parts for.
-      var showsThrough = parts.some(function (part) { return part.blending === 'additive' || part.blending === 'translucent'; });
-      var hides = parts.some(function (part) { return part.blending !== 'additive' && part.blending !== 'translucent'; });
-      thing.draw = function (pass) {
-        if (inDepth && !(pass === 'through' ? showsThrough : hides)) return;
-        var stands = standing(thing);
-        if (!stands.visible || !skinnedProgram) return;
-        pose();
-        ensureShadows();
-        var target = ctx.surface.target;
-        depthOf(target);
-        gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
-        gl.viewport(0, 0, target.width, target.height);
-        var program = skinnedProgram;
-        function at(name) { var uniform = program.uniforms[name]; return uniform ? uniform.location : null; }
-        gl.useProgram(program.program);
-        var model = stands.matrix;
-        gl.uniformMatrix4fv(at('u_Model'), false, new Float32Array(model));
-        gl.uniformMatrix4fv(at('u_ViewProjection'), false, new Float32Array(viewProjection()));
-        gl.uniformMatrix3fv(at('u_NormalMatrix'), false, new Float32Array(new Mat4(model).normalMatrix().m));
-        gl.uniformMatrix4fv(at('u_Skin[0]') || at('u_Skin'), false, skin);
-        useShadows(at, 3);
-        useFog(at);
-        var tint = thing.state.color || [1, 1, 1];
-        gl.uniform4f(at('u_Tint'), tint[0], tint[1], tint[2], stands.alpha);
-        var ambient = numbers(plain(general.ambientcolor), 3, defaults.general.ambientcolor), sky = numbers(plain(general.skylightcolor), 3, defaults.general.skylightcolor);
-        gl.uniform3f(at('u_Ambient'), ambient[0], ambient[1], ambient[2]);
-        gl.uniform3f(at('u_Sky'), sky[0], sky[1], sky[2]);
-        var eyeAt = eyePlace();
-        gl.uniform3f(at('u_Eye'), eyeAt[0], eyeAt[1], eyeAt[2]);
-        var lights = sceneLights();
-        gl.uniform1i(at('u_LightCount'), lights.length);
-        if (lights.length) {
-          var places = [], shades = [], aims = [], ends = [];
-          lights.forEach(function (light) { places.push.apply(places, light.place); shades.push.apply(shades, light.color); aims.push.apply(aims, light.aim); ends.push.apply(ends, light.end); });
-          gl.uniform4fv(at('u_LightEnd'), new Float32Array(ends));
-          gl.uniform4fv(at('u_LightPlace'), new Float32Array(places));
-          gl.uniform4fv(at('u_LightColor'), new Float32Array(shades));
-          gl.uniform4fv(at('u_LightAim'), new Float32Array(aims));
-        }
-        gl.depthFunc(gl.LEQUAL);
-        gl.frontFace(gl.CW);
-        gl.enable(gl.BLEND);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.uniform1i(at('u_Texture'), 0);
-        parts.forEach(function (part) {
-          // In a scene in three dimensions, the parts that show through are drawn on the second pass.
-          var through = part.blending === 'additive' || part.blending === 'translucent';
-          if (inDepth && through !== (pass === 'through')) return;
-          gl.uniform1f(at('u_Metallic'), part.metallic);
-          gl.uniform1i(at('u_Lit'), part.lit ? 1 : 0); gl.uniform1i(at('u_Classic'), part.classic ? 1 : 0); gl.uniform1f(at('u_HalfLambert'), part.halfLambert || 0);
-          gl.uniform1i(at('u_Fogged'), part.fogged ? 1 : 0);
-          gl.uniform1f(at('u_Roughness'), part.roughness);
-          useSurface(at, part.surface);
-          gl.uniform1f(at('u_Cutoff'), part.blending === 'alphatocoverage' ? 0.5 : 0);
-          var shown = part.alpha ? Math.max(0, Math.min(1, number((part.alpha.now || [1])[0], 1))) : 1;
-          if (!(shown > 0.001)) return;
-          var shade = part.color ? part.color.now || [1, 1, 1] : [1, 1, 1];
-          gl.uniform4f(at('u_Tint'), tint[0] * number(shade[0], 1), tint[1] * number(shade[1], 1), tint[2] * number(shade[2], 1), stands.alpha * shown);
-          var layer = part.picture && part.picture.ready !== false ? part.picture.layers[0] : null;
-          if (!layer) white = white || flat(255, 255, 255, 255);
-          gl.bindTexture(gl.TEXTURE_2D, (layer || white.layers[0]).texture);
-          gl.uniform1i(at('u_Channels'), layer ? (CHANNELS[part.picture.channels] || 0) : 0);
-          if (part.tests) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST);
-          gl.depthMask(part.writes);
-          if (part.culls) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
-          if (part.blending === 'additive') gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
-          else gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-          gl.bindVertexArray(part.shape);
-          gl.drawElements(gl.TRIANGLES, part.length, gl.UNSIGNED_INT, 0);
-        });
-        gl.bindVertexArray(null);
-        gl.disable(gl.DEPTH_TEST);
-        gl.disable(gl.CULL_FACE);
-        gl.frontFace(gl.CCW);
-        gl.depthMask(true);
-      };
-      return thing;
+      if (parts.some(function (part) { return part.shader; })) packedSkin = new Float32Array(count * 12);
+      return drawModelParts(thing, parts, null, { pose: pose, skin: skin, packed: packedSkin });
     }
 
     // Wallpaper Engine's older model shaders, generic and generic2, light what they draw
@@ -854,12 +1043,9 @@
         note('“' + thing.name + '”: its model, ' + name + ', ' + (mesh ? 'has no faces to light' : 'is not in the scene') + '; it is left out');
         return null;
       }
-      // A model may be made of several parts, each drawn with a material of its own: a body,
-      // a face, hair. The first is the file's own; the scene may name another material for it.
-      var given = [{ solid: mesh.solid, triangles: mesh.triangles, wideTriangles: mesh.wideTriangles, material: object.material || mesh.material }]
-        .concat((mesh.pieces || []).map(function (piece) {
-          return { solid: piece.solid, triangles: piece.triangles, wideTriangles: piece.wideTriangles, material: piece.material };
-        }));
+      // Each MDL part names its own material. A layer's material does not
+      // replace it, even for a model consisting of just one part.
+      var given = [mesh].concat(mesh.pieces || []);
       var low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
       var parts = given.map(function (piece, number_) {
         var corners = numbersOf(piece.solid, Float32Array);
@@ -873,6 +1059,7 @@
             high[axis] = Math.max(high[axis], corners[corner * 8 + axis]);
           }
         }
+        var look = meshLook(piece.material || (number_ === 0 && object.material), thing, number_, piece, count);
         var shape = gl.createVertexArray();
         gl.bindVertexArray(shape);
         gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
@@ -883,11 +1070,12 @@
         gl.vertexAttribPointer(8, 3, gl.FLOAT, false, 32, 12);
         gl.enableVertexAttribArray(1);
         gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 32, 24);
+        bindTangents(look);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer());
         gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, triangles, gl.STATIC_DRAW);
         gl.bindVertexArray(null);
         return Object.assign({ corners: corners, count: count, shape: shape, length: triangles.length,
-                               counted: piece.wideTriangles ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT }, partLook(piece.material, thing, number_));
+                               counted: piece.wideTriangles ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT }, look);
       }).filter(Boolean);
       if (!parts.length) return null;
       // How large it is, for what is said to bounce off it.
@@ -902,7 +1090,8 @@
       return drawModelParts(thing, parts);
     }
 
-    function drawModelParts(thing, parts, custom) {
+    function drawModelParts(thing, parts, custom, rig) {
+      var program = rig ? skinnedProgram : modelProgram;
       function drawPart(part) {
         gl.bindVertexArray(part.shape);
         if (part.counted !== undefined) gl.drawElements(gl.TRIANGLES, part.length, part.counted, 0);
@@ -915,8 +1104,16 @@
           thing.bounds = custom.bounds;
           if (!rebuild) return;
           parts = custom.parts.map(function (part, i) {
-            var look = partLook(part.material, thing, i);
-            return Object.assign({ shape: part.shape, count: part.count, length: part.length, counted: part.counted }, look);
+            var current = parts[i];
+            if (!current || current.material !== part.material) {
+              current = meshLook(part.material, thing, i);
+              current.material = part.material;
+            }
+            current.shape = part.shape;
+            current.count = part.count;
+            current.length = part.length;
+            current.counted = part.counted;
+            return current;
           });
         }
         showsThrough = parts.some(translucent);
@@ -932,7 +1129,11 @@
       }
       thing.drawShadow = function (matrix, at) {
         gl.uniformMatrix4fv(at('u_Model'), false, new Float32Array(matrix));
-        gl.uniform1i(at('u_Skinned'), 0);
+        gl.uniform1i(at('u_Skinned'), rig ? 1 : 0);
+        if (rig) {
+          rig.pose();
+          gl.uniformMatrix4fv(at('u_Skin[0]') || at('u_Skin'), false, rig.skin);
+        }
         gl.disable(gl.CULL_FACE);
         parts.forEach(function (part) {
           if (part.blending === 'additive' || !part.writes) return;
@@ -944,71 +1145,88 @@
       thing.draw = function (pass) {
         if (inDepth && !(pass === 'through' ? showsThrough : hides)) return;
         var stands = standing(thing);
-        if (!stands.visible) return;
+        if (!stands.visible || !program) return;
+        if (rig) rig.pose();
         ensureShadows();
         var target = ctx.surface.target;
         depthOf(target);
         gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
         gl.viewport(0, 0, target.width, target.height);
-        var program = modelProgram;
         // A uniform the compiler left out has no place; setting it at none does nothing.
         function at(name) { var uniform = program.uniforms[name]; return uniform ? uniform.location : null; }
         gl.useProgram(program.program);
-        var model = stands.matrix;
-        gl.uniformMatrix4fv(at('u_Model'), false, new Float32Array(model));
-        gl.uniformMatrix4fv(at('u_ViewProjection'), false, new Float32Array(viewProjection()));
-        gl.uniformMatrix3fv(at('u_NormalMatrix'), false, new Float32Array(new Mat4(model).normalMatrix().m));
-        useShadows(at, 3);
-        useFog(at);
+        var model = new Float32Array(stands.matrix), projection = new Float32Array(viewProjection());
+        var normal = new Float32Array(new Mat4(stands.matrix).normalMatrix().m), matrices;
+        gl.uniformMatrix4fv(at('u_Model'), false, model);
+        gl.uniformMatrix4fv(at('u_ViewProjection'), false, projection);
+        gl.uniformMatrix3fv(at('u_NormalMatrix'), false, normal);
+        if (rig) gl.uniformMatrix4fv(at('u_Skin[0]') || at('u_Skin'), false, rig.skin);
         var tint = custom ? [1, 1, 1] : thing.state.color || [1, 1, 1];
         gl.uniform4f(at('u_Tint'), tint[0], tint[1], tint[2], stands.alpha);
-        var ambient = numbers(plain(general.ambientcolor), 3, defaults.general.ambientcolor), sky = numbers(plain(general.skylightcolor), 3, defaults.general.skylightcolor);
-        gl.uniform3f(at('u_Ambient'), ambient[0], ambient[1], ambient[2]);
-        gl.uniform3f(at('u_Sky'), sky[0], sky[1], sky[2]);
-        var eyeAt = eyePlace();
-        gl.uniform3f(at('u_Eye'), eyeAt[0], eyeAt[1], eyeAt[2]);
-        var lights = sceneLights();
-        gl.uniform1i(at('u_LightCount'), lights.length);
-        if (lights.length) {
-          var places = [], shades = [], aims = [], ends = [];
-          lights.forEach(function (light) { places.push.apply(places, light.place); shades.push.apply(shades, light.color); aims.push.apply(aims, light.aim); ends.push.apply(ends, light.end); });
-          gl.uniform4fv(at('u_LightEnd'), new Float32Array(ends));
-          gl.uniform4fv(at('u_LightPlace'), new Float32Array(places));
-          gl.uniform4fv(at('u_LightColor'), new Float32Array(shades));
-          gl.uniform4fv(at('u_LightAim'), new Float32Array(aims));
-        }
+        ctx.bindSceneLights(at, eyePlace());
         gl.depthFunc(gl.LEQUAL);
         // Turned over, the faces that look this way go round the other way.
         gl.frontFace(gl.CW);
-        gl.enable(gl.BLEND);
         gl.activeTexture(gl.TEXTURE0);
         gl.uniform1i(at('u_Texture'), 0);
         parts.forEach(function (part) {
           // In a scene in three dimensions, the parts that show through are drawn on the second pass.
           var through = translucent(part);
           if (inDepth && through !== (pass === 'through')) return;
+          if (part.tests) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST);
+          gl.depthMask(part.writes);
+          if (part.culls) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
+          // An opaque part writes its RGB even when the shader emits zero alpha.
+          // Metal uses the quantized alpha as a sample mask. The blend
+          // function remains the fallback on single-sample targets.
+          var coverage = part.blending === 'alphatocoverage';
+          if (gl.multisampleScene) {
+            if (coverage) gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+            else gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
+          }
+          if (through || coverage) {
+            gl.enable(gl.BLEND);
+            if (part.blending === 'additive') gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
+            else gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+          } else gl.disable(gl.BLEND);
+          if (part.shader) {
+            if (!matrices) matrices = {
+              g_ModelViewProjectionMatrix: new Float32Array(m4mul(projection, model)),
+              g_ViewProjectionMatrix: projection, g_ModelMatrix: model, g_LayerModelMatrix: model,
+              g_NormalMatrix: normal, g_NormalModelMatrix: normal, g_Bones: rig && rig.packed
+            };
+            var inputs = [];
+            part.shader.slots.forEach(function (slot) {
+              var picture = part.pictures[slot];
+              if (!picture || picture.ready === false || !picture.layers[0]) picture = white || (white = flat(255, 255, 255, 255));
+              var source = picture.layers[0];
+              inputs[slot] = { texture: source.texture, resolution: [source.width, source.height, source.width, source.height] };
+            });
+            ctx.bindModelPass(part.shader, target, inputs, matrices);
+            drawPart(part);
+            part.shader.slots.forEach(function (slot) { gl.bindSampler(slot, null); });
+            gl.activeTexture(gl.TEXTURE0);
+            gl.useProgram(program.program);
+            return;
+          }
           gl.uniform1f(at('u_Metallic'), part.metallic);
           gl.uniform1i(at('u_Lit'), part.lit ? 1 : 0); gl.uniform1i(at('u_Classic'), part.classic ? 1 : 0); gl.uniform1f(at('u_HalfLambert'), part.halfLambert || 0);
           gl.uniform1i(at('u_Fogged'), part.fogged ? 1 : 0);
           gl.uniform1f(at('u_Roughness'), part.roughness);
           useSurface(at, part.surface);
-          gl.uniform1f(at('u_Cutoff'), part.blending === 'alphatocoverage' ? 0.5 : 0);
+          gl.uniform1i(at('u_Coverage'), coverage ? 1 : 0);
           var shown = part.alpha ? Math.max(0, Math.min(1, number((part.alpha.now || [1])[0], 1))) : 1;
-          if (!(shown > 0.001)) return;
+          if (through && !(shown > 0.001)) return;
           var shade = part.color ? part.color.now || [1, 1, 1] : [1, 1, 1];
           gl.uniform4f(at('u_Tint'), tint[0] * number(shade[0], 1), tint[1] * number(shade[1], 1), tint[2] * number(shade[2], 1), stands.alpha * shown);
           var layer = part.picture && part.picture.ready !== false ? part.picture.layers[0] : null;
           if (!layer) white = white || flat(255, 255, 255, 255);
           gl.bindTexture(gl.TEXTURE_2D, (layer || white.layers[0]).texture);
           gl.uniform1i(at('u_Channels'), layer ? (CHANNELS[part.picture.channels] || 0) : 0);
-          if (part.tests) gl.enable(gl.DEPTH_TEST); else gl.disable(gl.DEPTH_TEST);
-          gl.depthMask(part.writes);
-          if (part.culls) gl.enable(gl.CULL_FACE); else gl.disable(gl.CULL_FACE);
-          if (part.blending === 'additive') gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ZERO, gl.ONE);
-          else gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
           drawPart(part);
         });
         gl.bindVertexArray(null);
+        if (gl.multisampleScene) gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
         gl.disable(gl.DEPTH_TEST);
         gl.disable(gl.CULL_FACE);
         gl.frontFace(gl.CCW);
@@ -1030,8 +1248,7 @@
     function buildLight(object, thing) {
       var kind = key(String(plain(object.light) || defaults.light.light));
       thing.lightKind = /dir|sun/.test(kind) ? 'directional' : (/spot/.test(kind) ? 'spot' : (/tube/.test(kind) ? 'tube' : 'point'));
-      // A tube reaches as far each way from its middle as its control point says, along the
-      // light's own axes.
+      // The tube starts at the layer origin. Its control point is the other end in local space.
       thing.tubeReach = numbers(plain(object.controlpoint), 3, 0);
       // A light's place animated with nothing said of `relative` moves about where it stands,
       // as Wallpaper Engine moves it: 2854680269's lamp at 9 goes down by 3 and back, and its

@@ -39,7 +39,7 @@
       gl.attachShader(program, vertex);
       gl.attachShader(program, fragment);
       // The same places in every program, so that one shape serves them all.
-      ['a_Position', 'a_TexCoord', 'a_Place', 'a_Color', 'a_Frame', 'a_Spot', 'a_Uv', 'a_More', 'a_Normal', 'a_Bones', 'a_Weights'].forEach(function (name, index) {
+      ['a_Position', 'a_TexCoord', 'a_Place', 'a_Color', 'a_Frame', 'a_Spot', 'a_Uv', 'a_More', 'a_Normal', 'a_BlendIndices', 'a_BlendWeights', 'a_Tangent4'].forEach(function (name, index) {
         gl.bindAttribLocation(program, index, name);
       });
       gl.linkProgram(program);

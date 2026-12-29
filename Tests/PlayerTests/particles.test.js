@@ -58,6 +58,38 @@ test('initializers take missing bounds independently and quantize HSV hue', () =
   close(hsv.particles[0].blue, 0);
 });
 
+test('turbulent velocity rotates forward about right and adds to the existing velocity', () => {
+  for (const [forward, right, expected] of [
+    ['0 1 0', undefined, [-79.1467, 64.0303, 20]],
+    ['0 1 0', '1 0 0', [5, 64.0303, 104.1471]],
+    ['0.5 1 0', '10 0 1', [46.3996, 68.2169, 106.0055]],
+    ['0 1 0', '0 1 0', [5, 110, 20]],
+    ['0 1 0', '0 0 0', [5, 10, 20]], // Degenerate axis: keep the finite velocity.
+  ]) {
+    const system = build({ initializer: [fixed('velocityrandom', '5 10 20'),
+      { name: 'turbulentvelocityrandom', forward, right, offset: 1, scale: 0, speedmin: 100, speedmax: 100 }] });
+    system.step(1 / 60);
+    const p = system.particles[0];
+    [p.vx, p.vy, p.vz].forEach((v, i) => close(v, expected[i], 0.001));
+  }
+});
+
+test('turbulent velocity scales the birth time and phase together with rate and timescale', () => {
+  for (const [rate, timescale, vx, vy] of [
+    [1, 1, -98.07474, 19.53008],
+    [1, 0.5, -95.16356, -30.72313],
+    [2, 1, 0, 100],
+    [0.5, 2, -98.07474, 19.53008],
+    [1, 0, 0, 100],
+  ]) {
+    const system = build({ initializer: [{ name: 'turbulentvelocityrandom', timescale,
+      phasemin: 0.25, phasemax: 0.25, speedmin: 100, speedmax: 100 }] }, { rate });
+    system.step(0.25);
+    close(system.particles[0].vx, vx, 0.001);
+    close(system.particles[0].vy, vy, 0.001);
+  }
+});
+
 test('oscillation integrates the displacement in seconds, independent of lifespan', () => {
   for (const life of [2, 4]) {
     const system = build({ initializer: [fixed('lifetimerandom', life)], operator: [{
@@ -70,6 +102,23 @@ test('oscillation integrates the displacement in seconds, independent of lifespa
   }
 });
 
+test('size and opacity oscillate from their lower bound on the age clock even at double speed', () => {
+  const wave = { frequencymin: Math.PI, frequencymax: Math.PI, phasemin: -0.5, phasemax: -0.5,
+    scalemin: 0.5, scalemax: 1 };
+  const system = build({ initializer: [fixed('lifetimerandom', 4), fixed('sizerandom', 20), fixed('alpharandom', 1)],
+    operator: [{ ...wave, name: 'oscillatealpha' }, { ...wave, name: 'oscillatesize' }] }, { speed: 2 });
+  system.step(0.5);
+  const p = system.particles[0];
+  close(p.alphaNow, 0.5);
+  close(p.sizeNow, 10);
+  system.step(0.5);
+  const midAlpha = p.alphaNow, midSize = p.sizeNow;
+  system.step(0.5);
+  assert.ok(p.alphaNow > midAlpha && p.sizeNow > midSize);
+  close(p.alphaNow - 0.5, 2 * (midAlpha - 0.5));
+  close(p.sizeNow - 10, 2 * (midSize - 10));
+});
+
 test('the attraction weakens with distance, the vortex turns clockwise around its axis', () => {
   const system = build({ emitter: [{ ...burst, origin: '100 0 0' }], operator: [
     { name: 'controlpointattract', threshold: 200, scale: 100 },
@@ -78,8 +127,66 @@ test('the attraction weakens with distance, the vortex turns clockwise around it
   system.step(0.02);
   const p = system.particles[0];
   close(p.vx, -1);
-  close(p.vy, -0.2);
-  close(p.vz, 0.4);
+  close(p.vy, -0.19996643);
+  close(p.vz, 0.39993286);
+});
+
+test('attraction caps the impulse at the distance before blending, repulsion stays signed', () => {
+  function probe(x, scale, extra = {}) {
+    return build({ emitter: [{ ...burst, origin: x + ' 0 0' }],
+      initializer: [fixed('lifetimerandom', 2.4)],
+      operator: [{ name: 'controlpointattract', threshold: 50, scale, ...extra }] });
+  }
+  for (const [x, expected] of [[0, 0], [0.00001, -0.00001], [1, -0.999756], [10, -3.264698], [50, 0]]) {
+    const system = probe(x, 200);
+    system.step(0.020408465);
+    close(system.particles[0].vx, expected, x < 1 ? 1e-8 : 0.00004);
+  }
+  const push = probe(10, -2000);
+  push.step(0.031916152);
+  close(push.particles[0].vx, 43.032395, 0.0004);
+  const fade = probe(1, 500, { threshold: 5000, blendinstart: 0, blendinend: 1 });
+  fade.step(0.038566701);
+  close(fade.particles[0].vx, 0);
+  fade.step(0.036855783);
+  close(fade.particles[0].vx, -0.01535, 0.00001);
+});
+
+test('both vortex versions follow the measured signed falloff even near the axis', () => {
+  for (const name of ['vortex', 'vortex_v2']) {
+    for (const [x, inner, outer, dt, expected] of [
+      [0.00001, 0, 50, 0.045301652, -8.964248],
+      [50, 0, 50, 0.045301652, -0.0030084],
+      [20.5, 20, 20, 0.036884871, -1.830655],
+      [30, 50, 20, 0.036884871, -1.497810],
+    ]) {
+      const system = build({ emitter: [{ ...burst, origin: x + ' 0 0' }],
+        operator: [{ name, distanceinner: inner, distanceouter: outer,
+          speedinner: inner ? 100 : 300, speedouter: inner ? 30 : 0 }] });
+      system.step(dt);
+      close(system.particles[0].vy, expected, 0.0001);
+    }
+  }
+});
+
+test('velocity limiting can take a second step at the edge of the speed cap', () => {
+  const system = build({ initializer: [fixed('velocityrandom', '50.01 0 0')],
+    operator: [{ name: 'capvelocity', maxspeed: 50 }] });
+  system.step(0.028641423);
+  close(system.particles[0].vx, 50.001740, 0.0003);
+  system.step(0.026002089);
+  close(system.particles[0].vx, 49.993439, 0.0003);
+});
+
+test('a shared blend-in endpoint gives a partial speed cap just before the threshold', () => {
+  const system = build({ initializer: [fixed('lifetimerandom', 2.4), fixed('velocityrandom', '100 0 0')],
+    operator: [{ name: 'capvelocity', maxspeed: 50, blendinstart: 0.25, blendinend: 0.25 }] });
+  system.step(0.03);
+  // The recorded age has 16 fraction bits. Even a microsecond matters here.
+  system.step(0.599916075);
+  close(system.particles[0].vx, 61.503868, 0.25);
+  system.step(0.04);
+  close(system.particles[0].vx, 50, 0.02);
 });
 
 test('turbulence samples the three cyclic permutations of the same field', () => {
@@ -95,37 +202,257 @@ test('turbulence samples the three cyclic permutations of the same field', () =>
   close(page.particleNoise2(0, 0.03), -0.08419850);
 });
 
-test('remaps use shader size units, pre-step age, vector components and output clamping', () => {
+test('remaps use shader size units, elapsed lifetime, vector components and output clamping', () => {
   const remap = { name: 'remapvalue', output: 'size', operation: 'remap', outputrangemax: 10 };
   const system = build({ initializer: [fixed('lifetimerandom', 2), fixed('sizerandom', 0)],
     operator: [{ ...remap, transformfunction: 'sine', transforminputscale: 1 }] });
   system.step(0.5);
   close(system.particles[0].sizeNow, 0);
   system.step(0.1);
-  close(system.particles[0].sizeNow / 2, 1.46446609);
+  // WE estimates the reciprocals of both the lifetime and the input range.
+  const fraction = 0.1 * 0.4998779296875 * 0.999755859375;
+  close(system.particles[0].sizeNow / 2, 5 * (1 - Math.cos(Math.PI * fraction)));
   const vector = build({ initializer: [fixed('velocityrandom', '30 40 0'),
     { name: 'remapinitialvalue', input: 'speed', output: 'size', operation: 'remap', flags: 0 }],
     operator: [{ ...remap, input: 'velocity', inputcomponent: 'sum', operation: 'add', outputrangemax: 1, flags: 0 },
       { ...remap, input: 'size', output: 'opacity', flags: 2 },
       { ...remap, input: 'speed', output: 'velocity', outputcomponent: 'x', flags: 0, outputrangemax: 1 }] });
   vector.step(0.02);
+  close(vector.particles[0].vx, 49.98779297);
   vector.step(0.02);
   const p = vector.particles[0];
   close(p.size / 2, 50);
-  close(p.sizeNow / 2, 140);
+  close(p.sizeNow / 2, 50 + (49.98779297 + 40) * 0.999755859375, 0.00001);
   close(p.alphaNow, 1);
   close(p.vy, 40);
 });
 
-test('remap blend windows use the fraction of life at the start of each step', () => {
+test('initial noise remaps sample a shared 1D field per input component', () => {
+  for (const [transformfunction, transformoctaves, velocity, expected] of [
+    ['simplexnoise', 4, '0.25 0.375 -0.25', [0.7997024, 0.8061418, 0.2220054]],
+    ['fbmnoise', 2, '-0.125 0 0.125', [0.2854467, 0.5, 0.7231785]],
+    ['fbmnoise', 4, '0.25 0.375 -0.25', [0.7181659, 0.6771801, 0.3267414]],
+    ['fbmnoise', 8, '1.5 1.625 -1.5', [0.5470512, 0.5541009, 0.3431601]],
+  ]) {
+    const op = { name: 'remapinitialvalue', input: 'velocity', operation: 'remap',
+      transformfunction, transformoctaves, transforminputscale: 1, flags: 0 };
+    const system = build({ initializer: [fixed('velocityrandom', velocity),
+      { ...op, output: 'position', outputrangemax: '1 1 1' },
+      { ...op, output: 'size', inputcomponent: 'x', outputrangemax: 1 }] });
+    system.step(1 / 60);
+    const p = system.particles[0];
+    [p.x, p.y, p.z, p.size / 2].forEach((value, i) => close(value, expected[i % 3], 0.000005));
+  }
+});
+
+test('running noise remaps share X with scalar outputs and keep distinct, stable particle fields', () => {
+  const op = { name: 'remapvalue', input: 'opacity', operation: 'remap', transformfunction: 'fbmnoise',
+    transformoctaves: 4, transforminputscale: 0.675, flags: 0 };
+  const system = build({ initializer: [fixed('lifetimerandom', 10), fixed('alpharandom', 1)],
+    operator: [{ ...op, output: 'velocity', outputrangemax: '1 1 1' }, { ...op, output: 'size' },
+      { ...op, transformfunction: 'simplexnoise', output: 'position', outputrangemax: '1 1 1' }] });
+  system.step(0.001);
+  const p = system.particles[0];
+  const values = new Set();
+  // This WE sample at scale 0.675 was outside the old permutation's range.
+  let nearest = Infinity;
+  for (let i = 0; i < 512; i++) {
+    p.seed = (Math.imul(i, 0x85ebca6b) >>> 0) / 4294967296;
+    system.step(0.001);
+    close(p.sizeNow / 2, p.vx);
+    nearest = Math.min(nearest, Math.abs(p.x - 0.84686809));
+    values.add(p.vx);
+  }
+  assert.ok(nearest < 0.00001);
+  assert.ok(values.size > 500);
+  const last = [p.vx, p.vy, p.vz];
+  assert.equal(new Set(last).size, 3);
+  system.step(0.001);
+  assert.deepEqual([p.vx, p.vy, p.vz], last);
+});
+
+test('successive noise octaves tend to have opposite slopes near the origin', () => {
+  // In WE the correlation of the first two slopes was about -0.62.
+  let sum = 0, squares = 0, nextSquares = 0;
+  for (let seed = 0; seed < 4096; seed++) {
+    const a = page.particleNoise2(0.01, 0, seed);
+    const b = page.particleNoise2(0.01, 0, seed + 1);
+    sum += a * b;
+    squares += a * a;
+    nextSquares += b * b;
+  }
+  close(sum / Math.sqrt(squares * nextSquares), -0.62, 0.1);
+});
+
+test('remap blend windows start at birth and follow elapsed lifetime', () => {
   const system = build({ initializer: [fixed('sizerandom', 20)], operator: [
     { name: 'remapvalue', input: 'maxlifetime', operation: 'remap', outputrangemax: 5,
       blendinstart: 0.25, blendinend: 0.5, blendoutstart: 0.6, blendoutend: 0.8 },
   ] });
-  for (const [dt, radius] of [[0.375, 10], [0.125, 7.5], [0.2, 5], [0.2, 7.5], [0.01, 10]]) {
+  // WE estimates the reciprocals of the lifetime and of each blend duration.
+  for (const [dt, radius] of [[0.01, 10], [0.375, 7.501831], [0.125, 5.002442], [0.2, 7.495116], [0.2, 10]]) {
     system.step(dt);
     close(system.particles[0].sizeNow / 2, radius);
   }
+});
+
+test('remap sum aggregates vectors but leaves scalar inputs unchanged', () => {
+  for (const [name, scalar, sum] of [
+    ['remapinitialvalue', 13, 11],
+    ['remapvalue', 12.996780, 10.997360],
+  ]) {
+    for (const [input, expected] of [['speed', scalar], ['velocity', sum]]) {
+      const op = { name, input, inputcomponent: 'sum', output: 'size', operation: 'remap', flags: 0 };
+      const initial = name === 'remapinitialvalue';
+      const system = build({
+        initializer: [fixed('velocityrandom', '3 -4 12'), ...(initial ? [op] : [])],
+        operator: initial ? [] : [op],
+      });
+      system.step(0.02);
+      close(system.particles[0].sizeNow / 2, expected, 0.0001);
+    }
+  }
+});
+
+test('coincident input bounds retain the Windows transition and respect the clamp flag', () => {
+  for (const [vx, flags, expected] of [
+    [0.2499999, 0, 0.125214], [0.2499999, 1, 1], [0.25, 1, 1], [0.2500001, 1, 1.749813],
+  ]) {
+    const system = build({ initializer: [fixed('velocityrandom', [vx, 0, 0])], operator: [
+      { name: 'remapvalue', input: 'velocity', inputcomponent: 'x', inputrangemin: 0.25, inputrangemax: 0.25,
+        output: 'size', operation: 'remap', outputrangemin: 1, outputrangemax: 2, flags },
+    ] });
+    system.step(0.02);
+    close(system.particles[0].sizeNow / 2, expected, 0.00001);
+  }
+});
+
+test('negative remapped speed reverses direction unless the output is clamped', () => {
+  const speed = { name: 'remapvalue', operation: 'remap', output: 'speed', outputrangemin: -2, outputrangemax: -2 };
+  const system = build({ initializer: [fixed('velocityrandom', '10 0 0')], operator: [speed] });
+  system.step(0.02);
+  close(system.particles[0].vx, -1.999512, 0.00001);
+  system.step(0.02);
+  close(system.particles[0].vx, 2, 0.00001);
+  const clamped = build({ initializer: [fixed('velocityrandom', '10 0 0')], operator: [{ ...speed, flags: 3 }] });
+  clamped.step(0.02);
+  close(clamped.particles[0].vx, 0);
+});
+
+test('the initializer and running operator treat negative saw and square phases differently', () => {
+  for (const [transformfunction, initial, running] of [
+    ['saw', 1.75, 0.750061], ['square', 2, 1], ['triangle', 0.5, 0.499878], ['cosine', -0.125, -0.124969],
+  ]) {
+    const remap = { input: 'velocity', inputcomponent: 'x', output: 'size', operation: 'remap',
+      flags: 0, transformfunction, transforminputscale: 2 };
+    const system = build({
+      initializer: [fixed('velocityrandom', '-0.125 0 0'), { ...remap, name: 'remapinitialvalue' }],
+      operator: [{ ...remap, name: 'remapvalue' }],
+    });
+    system.step(0.03);
+    close(system.particles[0].size / 2, initial);
+    close(system.particles[0].sizeNow / 2, running, 0.00001);
+  }
+});
+
+test('WE lifetime ramps skip the birth interval and include each new interval at the instance rate', () => {
+  // Adjacent shader columns had rotation ages 0.037572, 0.078238 and
+  // 0.114570. Replay their differences from the oldest frame to the newest.
+  for (const [rate, speed, fraction] of [[1, 1, 0.032593], [2, 1, 0.065187], [1, 2, 0.032593]]) {
+    const scene = build({
+      initializer: [fixed('lifetimerandom', 2.4), fixed('sizerandom', 20), fixed('alpharandom', 1)],
+      operator: [
+        { name: 'alphafade', fadeintime: 1, fadeouttime: 1 },
+        { name: 'sizechange', startvalue: 1, endvalue: 2 },
+        { name: 'remapvalue', input: 'lifetimefraction', output: 'velocity', outputcomponent: 'x',
+          operation: 'remap', outputrangemin: 1, outputrangemax: 2 },
+      ],
+    }, { rate, speed });
+    scene.step(0.036332);
+    const p = scene.particles[0];
+    close(p.alphaNow, 0);
+    close(p.vx, 1);
+    scene.step(0.040666);
+    scene.step(0.037572);
+    close(p.alphaNow, fraction, 0.00002);
+    close(p.sizeNow / 2, 10 * (1 + fraction), 0.0002);
+    close(p.vx, 1 + fraction, 0.00002);
+    close(p.age, 0.11457 * rate);
+  }
+});
+
+function dampingProbe(position, inner, outer, reduction, velocity = '100 0 0') {
+  return build({
+    emitter: [{ ...burst, origin: position }], initializer: [fixed('velocityrandom', velocity)],
+    operator: [{ name: 'reducemovementnearcontrolpoint', distanceinner: inner, distanceouter: outer,
+      reductioninner: reduction, reductionouter: 0 }],
+  });
+}
+
+test('control point damping handles coincident points and negative reductions', () => {
+  for (const [position, reduction, expected] of [
+    ['0 0 0', 1000, 100], ['0.00001 0 0', 1000, 0], ['10 0 0', -1, 100], ['10 0 0', 5, 80],
+  ]) {
+    const system = dampingProbe(position, 20, 50, reduction, '0 60 80');
+    system.step(0.04);
+    close(system.particles[0].vy, expected * 0.6);
+    close(system.particles[0].vz, expected * 0.8);
+  }
+});
+
+test('control point damping matches the Windows distance and signed span estimates', () => {
+  // First-frame velocities from the shader, including equal and reversed radii.
+  for (const [position, inner, outer, reduction, dt, expected] of [
+    ['0 21 28', 20, 50, 5, 0.037153334, 90.704509],
+    ['20.5 0 0', 20, 20, 5, 0.035170615, 91.164477],
+    ['21 0 0', 20, 20, 5, 0.037153334, 99.967346],
+    ['30 0 0', 50, 20, 5, 0.037153334, 93.809049],
+    ['20 0 0', 50, 20, 5, 0.037153334, 99.996643],
+    ['-6.40625 -34.421875 31.5625', 47.23119167, 47.04705447, 2, 0.031085727, 97.198749],
+  ]) {
+    const system = dampingProbe(position, inner, outer, reduction);
+    system.step(dt);
+    close(system.particles[0].vx, expected, 0.0006);
+  }
+});
+
+test('a small loss at the outer radius accumulates across uneven frames', () => {
+  const system = dampingProbe('20.5 0 0', 20, 20.5, 5);
+  // No movement operator, so each step samples exactly the same location.
+  for (const dt of [0.034039063, 0.035326543, 0.034748608, 0.035506790, 0.034335183, 0.035170615]) {
+    system.step(dt);
+  }
+  close(system.particles[0].vx, 99.468315, 0.0006);
+});
+
+test('control point damping clamps the full step before blending the loss', () => {
+  const system = build({
+    emitter: [{ ...burst, origin: '100 0 0' }], controlpoint: [{ id: 1, offset: '90 0 0' }],
+    initializer: [fixed('lifetimerandom', 1), fixed('velocityrandom', '100 0 0')],
+    operator: [{ name: 'reducemovementnearcontrolpoint', controlpoint: 1, distanceinner: 20,
+      distanceouter: 50, reductioninner: 1000, blendinstart: 0, blendinend: 0.2 }],
+  });
+  system.step(0.02);
+  close(system.particles[0].vx, 100);
+  system.step(0.05);
+  close(system.particles[0].vx, 75.006104);
+  system.step(0.05);
+  close(system.particles[0].vx, 37.512208);
+});
+
+test('a long birth interval advances motion without triggering an early death event', () => {
+  const system = build({ initializer: [fixed('lifetimerandom', 1), fixed('velocityrandom', '1 0 0')],
+    operator: [{ name: 'movement' }], children: [{ name: 'child', type: 'eventdeath' }] },
+    {}, { child: { emitter: [burst] } });
+  system.step(0.141268);
+  system.step(0.944197);
+  system.step(0.023317);
+  close(system.particles[0].x, 1.108782);
+  close(system.particles[0].lifetimeAge, 0.967514);
+  assert.equal(system.children[0].particles.length, 0);
+  system.step(0.04);
+  assert.equal(system.particles.length, 0);
+  assert.equal(system.children[0].particles.length, 1);
 });
 
 test('periodic bursts have a per-emitter limit and restart flagged sequences', () => {
@@ -163,6 +490,50 @@ test('sequences follow an arc, taper at the ends and rotate about a control poin
   close(p.vx, 10);
   close(p.vy, 20);
   close(p.vz, 30);
+});
+
+test('pause lets particles age, stop clears children and play rearms a stopped burst only once', () => {
+  const system = build({
+    initializer: [fixed('lifetimerandom', 5), fixed('velocityrandom', '10 0 0')],
+    operator: [{ name: 'movement', gravity: '0 0 0', drag: 0 }],
+    children: [{ type: 'eventspawn', name: 'spark' }],
+  }, {}, { spark: { emitter: [burst], initializer: [fixed('lifetimerandom', 5)] } });
+  const child = system.children[0];
+  system.step(0.1);
+  const first = system.particles[0];
+  system.setParticlePlayback(false, false);
+  system.step(0.5);
+  close(first.age, 0.6);
+  close(first.x, 6);
+  close(child.particles[0].age, 0.6);
+  system.setParticlePlayback(true, false);
+  system.step(0.1);
+  assert.equal(system.particles.length, 1);
+  assert.equal(system.particles[0], first);
+  system.setParticlePlayback(false, true);
+  system.step(0.5);
+  assert.equal(system.particles.length, 0);
+  assert.equal(child.particles.length, 0);
+  assert.equal(child.instances.length, 0);
+  for (let i = 0; i < 2; i++) {
+    system.setParticlePlayback(true, false);
+    system.step(0.1);
+  }
+  assert.equal(system.particles.length, 1);
+  assert.equal(child.particles.length, 1);
+  close(system.particles[0].age, 0.2);
+});
+
+test('a paused emitter skips births without accumulating a backlog', () => {
+  const system = build({ emitter: [{ ...burst, instantaneous: 0, rate: 10 }],
+    initializer: [fixed('lifetimerandom', 5)] });
+  system.step(0.2);
+  system.setParticlePlayback(false, false);
+  system.step(1);
+  assert.equal(system.particles.length, 2);
+  system.setParticlePlayback(true, false);
+  system.step(0.1);
+  assert.equal(system.particles.length, 3);
 });
 
 test('a child limit counts copies, each with its own burst and inherited values', () => {
@@ -262,7 +633,7 @@ test('instance speed scales spin and forces, while vortex_v2 alone respects the 
     const p = system.particles[0];
     close(p.angle, 3.2 * speed * 0.02);
     close(p.vx, -2 * speed);
-    close(p.vy, -2 * speed);
+    close(p.vy, -1.99966431 * speed);
   }
 });
 

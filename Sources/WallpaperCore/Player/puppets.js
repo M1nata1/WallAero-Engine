@@ -327,6 +327,20 @@
       // offset times how strongly the animations weigh the shape on this frame.
       var blendShapes = (said.blendShapes || []).map(function (each) { return numbersOf(each.offsets, Float32Array); });
       var shapeSlots = blendShapes.length && said.shapeSlots ? numbersOf(said.shapeSlots, Float32Array) : null;
+      var shapeFrame = -1, overrides = [], restoreShapes = false;
+      function shapeIndex(wanted) {
+        if (typeof wanted === 'number') return Number.isInteger(wanted) && wanted >= 0 && wanted < blendShapes.length ? wanted : -1;
+        return (said.blendShapes || []).findIndex(function (shape) { return shape.name === wanted; });
+      }
+      function activeLayers() {
+        var showing = playing.filter(function (layer) { return layer.visible; });
+        var setting = showing.filter(function (layer) { return !layer.adds; });
+        var adding = showing.filter(function (layer) { return layer.adds; });
+        var once = setting.filter(function (layer) { return layer.once && !layer.done; });
+        var base = once[once.length - 1] || setting.filter(function (layer) { return layer.mode !== 'single' || !layer.done; })[0] ||
+                   setting[setting.length - 1] || null;
+        return { base: base, adding: adding };
+      }
       function shapeWeights(base, adding) {
         var weights = blendShapes.map(function () { return 0; }), any = false;
         function take(layer, share) {
@@ -342,6 +356,10 @@
         }
         take(base, base ? base.blend : 0);
         adding.forEach(function (layer) { take(layer, layer.blend); });
+        if (shapeFrame === ctx.frames) overrides.forEach(function (weight, i) {
+          weights[i] = weight;
+          any = true;
+        });
         return any ? weights : null;
       }
 
@@ -371,6 +389,22 @@
 
       var swaying = bones.some(function (bone) { return bone.sway; });
       var puppet = { shape: shape, count: triangles.length, moving: playing.length > 0 || swaying, layers: playing, bones: bones };
+      puppet.shapeIndex = shapeIndex;
+      puppet.shapeWeight = function (wanted) {
+        var index = shapeIndex(wanted);
+        if (index < 0) return 0;
+        var active = activeLayers();
+        var weights = shapeWeights(active.base, active.adding);
+        return weights ? weights[index] : 0;
+      };
+      puppet.setShapeWeight = function (wanted, value) {
+        var index = shapeIndex(wanted);
+        if (index < 0) return;
+        if (shapeFrame !== ctx.frames) overrides = [];
+        shapeFrame = ctx.frames;
+        overrides[index] = number(value, 0);
+        changed();
+      };
       // Which way round a triangle's corners go when its face is seen: as most go at rest. A
       // puppet may turn part of itself over to hide it — an eye closing folds the eyeball
       // under the lid — and with a material that leaves out backs, what is turned over is
@@ -662,13 +696,13 @@
         playing.forEach(function (layer) {
           if (layer.shows) layer.visible = layer.shows.read() !== false;
         });
-        var showing = playing.filter(function (layer) { return layer.visible; });
-        if (!showing.length && !puppet.overridden && !swaying && !puppet.held) return;
-        var setting = showing.filter(function (layer) { return !layer.adds; });
-        var adding = showing.filter(function (layer) { return layer.adds; });
-        var once = setting.filter(function (layer) { return layer.once && !layer.done; });
-        var base = once[once.length - 1] || setting.filter(function (layer) { return layer.mode !== 'single' || !layer.done; })[0] ||
-                   setting[setting.length - 1] || null;
+        var active = activeLayers(), base = active.base, adding = active.adding;
+        // Script weights last for one frame. A static puppet also needs a
+        // buffer upload on the following frame to return to its rest shape.
+        if (!base && !adding.length && !puppet.overridden && !swaying && !puppet.held &&
+            shapeFrame !== ctx.frames && !restoreShapes) return;
+        restoreShapes = shapeFrame === ctx.frames;
+        if (restoreShapes && !puppet.moving) changed();
         // Each bone from its parent in this frame: scaled, turned, then moved.
         bones.forEach(function (bone, index) {
           var pose = base ? sample(base, index) : bone.still.slice();
